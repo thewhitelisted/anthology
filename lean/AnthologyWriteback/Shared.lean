@@ -115,6 +115,7 @@ def sharedDefinitions : List SharedDefinitions.Row := [
     [`AnthologyWriteback.setSched, `AnthologyWriteback.setDue, `AnthologyWriteback.inOrder,
       `AnthologyWriteback.lineEnd, `AnthologyWriteback.cutToken,
       `AnthologyWriteback.insertToken, `AnthologyWriteback.putRule, `AnthologyWriteback.putRepeat,
+      `AnthologyWriteback.repeatFirst,
       `AnthologyWriteback.putDue, `AnthologyWriteback.ruleName, `AnthologyWriteback.ruleText,
       `AnthologyWriteback.dueText]⟩,
   ⟨[`AnthologyWriteback.insideLine], `AnthologyWriteback.insideLine_stays_inside_the_line,

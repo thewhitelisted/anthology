@@ -258,7 +258,7 @@ def permitted (text : Bytes) (r : TaskSyntax) (old new : Task) : Action → List
     else
       (ruleEdits text r old rule).flatMap (fun x =>
         (schedEdits text r old d).map (fun y =>
-          if x.span.start ≤ y.span.start then [x, y] else [y, x]))
+          if x.span.stop ≤ y.span.start then [x, y] else [y, x]))
   | .setDue d =>
     (if old.due.isSome then dueEdits text r d else (places text r).map (insertAt (.due d))).map
       (fun x => [x])
@@ -912,7 +912,7 @@ def outside (text : Bytes) (spans : List Span) : Bytes :=
 def OnlyTheTokensChange (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action)
     (before after : Entry), WritesTheTask w parse path file s today a before after →
-    setsTokens a = true → taskOk (bodyOf file) before.source = true →
+    setsTokens a = true →
     let text := bodyOf file
     let result := (w parse path file (.act s today a)).file
     let next := bodyOf result
@@ -930,6 +930,11 @@ def RefusalChangesNothing (w : RunFn) : Prop :=
     let r := w parse path file (.act s today a)
     (∀ why, r.verdict = .refused why → why = .notOnAgenda) ∧
     (r.verdict.isWritten = false → r.file = file)
+
+def NeverWritesAnImpossibleValue (w : RunFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action),
+    setsTokens a = true → ¬ actionInRange a →
+    (w parse path file (.act s today a)).verdict.isWritten = false
 
 def IntervalsRoundTrip (read : Bytes → Option Interval) (write : Interval → Bytes) : Prop :=
   (∀ i : Interval, intervalInRange i → read (write i) = some i) ∧

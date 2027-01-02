@@ -237,7 +237,7 @@ theorem put_repeat_edits {path : Nat} {text : Bytes} {r : TaskSyntax} (ok : line
     cases h' : schedTokens text r <;> rw [h'] at schedTokens_ <;>
     simp [putRepeat, putRule, permitted, ruleEdits, schedEdits, h, h', read, readSched, setSched,
       places_are ok, one_place_at_the_end text r (box_inside ok).1 (box_inside ok).2, insertToken,
-      insertAt, rule_text, sched_text, inOrder, ← tokens, ← schedTokens_]
+      insertAt, rule_text, sched_text, repeatFirst, ← tokens, ← schedTokens_]
 
 theorem acted {e : Entry} {today : Date} {a : Action} {new : Task} (h : new ∈ outcomes e today a) :
     applyAction true true today e.task a = .updated new := by

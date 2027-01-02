@@ -5,6 +5,8 @@ namespace AnthologyWriteback.Examples
 open Anthology AnthologyAgenda AnthologyWriteback
 open AnthologyParse (Span)
 
+abbrev everyWeekFrom : Action := .setRepeat (.every ⟨1, .week⟩) (some (d 2026 12 20))
+
 def setsAt (file : Bytes) (offset : Nat) (a : Action) (next : Bytes) : Prop :=
   let before := entryAt file offset
   let after := entryAt next offset
@@ -47,6 +49,44 @@ theorem sat_repeat_and_date_replaced :
     setsAt rent 8 (.setRepeat (.every ⟨1, .week⟩) (some (d 2026 12 20)))
       (bom ++
         b "# Home\r\n- [ ] Rent @sched(2026-12-20) @due(2026-12-03) @every(1w) !high\r\n- [x] Call é") := by
+  decide +kernel
+
+def boxThenRepeat : Bytes := b "- [ ] @every(1m) @due(2026-12-1\n"
+
+theorem sat_date_goes_before_the_repeat :
+    setsAt boxThenRepeat 0 everyWeekFrom
+      (b "- [ ] @sched(2026-12-20) @every(1w) @due(2026-12-1\n") := by
+  decide +kernel
+
+def gluedRepeat : Bytes := b "- [ ]@every(1m)"
+
+def gluedNext : Bytes := b "- [ ] @sched(2026-12-20)@every(1w)"
+
+def gluedLine : TaskSyntax :=
+  { checkbox := ⟨2, 5⟩, status := .open_, priorities := [],
+    tokens := [⟨⟨5, 15⟩, ⟨6, 11⟩, ⟨12, 14⟩⟩] }
+
+def gluedEdits : List Splice :=
+  [⟨⟨5, 5⟩, b " @sched(2026-12-20)"⟩, ⟨⟨5, 15⟩, b "@every(1w)"⟩]
+
+def gluedParse : Parser := fun text =>
+  if text = gluedRepeat then ⟨[gluedLine], []⟩
+  else if text = gluedNext then
+    ⟨[syntaxAfter gluedLine (entryOf 1 gluedRepeat gluedLine).task everyWeekFrom gluedEdits], []⟩
+  else ⟨[], []⟩
+
+theorem sat_date_touches_the_repeat :
+    let e := entryOf 1 gluedRepeat gluedLine
+    let s : Stored := ⟨⟨gluedRepeat, linesOf gluedRepeat⟩, 0, e.line⟩
+    (outcomes e today everyWeekFrom).any (fun new =>
+      (permitted gluedRepeat gluedLine e.task new everyWeekFrom).contains gluedEdits) = true ∧
+      insideLine gluedRepeat 0 gluedEdits = true ∧
+      insideLine gluedRepeat 0 gluedEdits.reverse = false ∧
+      IsStoredTask gluedRepeat (entriesOf gluedParse 1 gluedRepeat) s e ∧
+      taskOk gluedRepeat gluedLine = true ∧
+      editStandsAlone gluedRepeat (gluedParse gluedRepeat) gluedLine everyWeekFrom gluedEdits = true ∧
+      SeesOnlyTheEdit gluedParse gluedRepeat gluedLine e.task everyWeekFrom gluedEdits ∧
+      (run gluedParse 1 gluedRepeat (.act s today everyWeekFrom)).file = gluedNext := by
   decide +kernel
 
 theorem sat_due_replaced :
@@ -118,6 +158,39 @@ theorem sat_intervals :
       formatInterval ⟨2, .week⟩ = b "2w" ∧ formatInterval ⟨10, .month⟩ = b "10m" ∧
       formatInterval ⟨maxCount, .year⟩ = b "4294967295y" ∧
       parseInterval (b "4294967295y") = some ⟨maxCount, .year⟩ := by
+  decide +kernel
+
+def overlapText : Bytes := b "- [ ]@every(1w)@sched(2026-12-10)\nx"
+
+def overlapNext : Bytes := b "- [ ]@every(10w)@sched(2026-12-20)\nx"
+
+def overlapLine : TaskSyntax :=
+  { checkbox := ⟨2, 5⟩, status := .open_, priorities := [],
+    tokens := [⟨⟨5, 15⟩, ⟨6, 11⟩, ⟨12, 14⟩⟩, ⟨⟨15, 33⟩, ⟨16, 21⟩, ⟨22, 32⟩⟩,
+      ⟨⟨5, 34⟩, ⟨16, 21⟩, ⟨22, 32⟩⟩] }
+
+def overlapAction : Action := .setRepeat (.every ⟨10, .week⟩) (some (d 2026 12 20))
+
+def overlapAfter : TaskSyntax :=
+  let e := entryOf 1 overlapText overlapLine
+  syntaxAfter overlapLine e.task overlapAction
+    (((outcomes e today overlapAction).flatMap (fun new =>
+      permitted overlapText overlapLine e.task new overlapAction)).headD [])
+
+def overlapParse : Parser := fun text =>
+  if text = overlapText then ⟨[overlapLine], []⟩
+  else if text = overlapNext then ⟨[overlapAfter], []⟩
+  else ⟨[], []⟩
+
+theorem line_ok_alone_lets_a_second_token_count :
+    let before := entryOf 1 overlapText overlapLine
+    let after := entryOf 1 overlapNext overlapAfter
+    lineOk overlapText overlapLine = true ∧ taskOk overlapText overlapLine = false ∧
+      WritesTheTask run overlapParse 1 overlapText
+        ⟨⟨overlapText, linesOf overlapText⟩, 0, before.line⟩ today overlapAction before after ∧
+      ReadsTheEditAlone overlapParse 1 overlapText before today overlapAction ∧
+      (validTokens overlapText overlapLine (.sched today)).length = 1 ∧
+      (validTokens overlapNext overlapAfter (.sched today)).length = 2 := by
   decide +kernel
 
 end AnthologyWriteback.Examples

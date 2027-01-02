@@ -70,9 +70,12 @@ def needsARepeat (ts : List Task) (today : Date) (loc : Loc) (a : Action) : Loca
 
 def refusesWithoutToken : RunFn := runWith { act := needsARepeat }
 
-abbrev everyWeek : Action := .setRepeat (.every ⟨1, .week⟩) none
+def setsNothing (ts : List Task) (today : Date) (loc : Loc) (a : Action) : Local :=
+  if setsTokens a then .refused .notOnAgenda else actOn true true ts today loc a
 
-abbrev everyWeekFrom : Action := .setRepeat (.every ⟨1, .week⟩) (some (d 2026 12 20))
+def neverSets : RunFn := runWith { act := setsNothing }
+
+abbrev everyWeek : Action := .setRepeat (.every ⟨1, .week⟩) none
 
 abbrev dueLater : Action := .setDue (d 2026 12 20)
 
@@ -158,7 +161,6 @@ def touchesMore (w : RunFn) (file : Bytes) (offset : Nat) (a : Action) (m : Mean
   let put := (if first.isNone then [32] else []) ++ tokenText m
   let rest := outside (bodyOf file) (first.toList.map (·.span))
   asked a = [m] ∧ writesAt w file offset a ∧ setsTokens a = true ∧
-    taskOk (bodyOf file) before.source = true ∧
     (bomOf result ≠ bomOf file ∨ ¬ rest.Sublist next ∨ rest.length + put.length < next.length ∨
       ¬ put <:+: next)
 
@@ -170,8 +172,8 @@ instance (w : RunFn) (file : Bytes) (offset : Nat) (a : Action) (m : Meaning) :
 theorem fails_only_tokens (w : RunFn) (file : Bytes) (offset : Nat) (a : Action) (m : Meaning)
     (wrong : touchesMore w file offset a m) : ¬ OnlyTheTokensChange w := by
   intro h
-  obtain ⟨one, writes, sets, ok, bad⟩ := wrong
-  obtain ⟨sameBom, spans, put, _, rest⟩ := h parse 1 file _ today a _ _ writes sets ok
+  obtain ⟨one, writes, sets, bad⟩ := wrong
+  obtain ⟨sameBom, spans, put, _, rest⟩ := h parse 1 file _ today a _ _ writes sets
   rw [one] at put rest
   obtain ⟨s, rfl⟩ : ∃ s, spans = [s] :=
     List.length_eq_one_iff.1 (by simpa using congrArg List.length put)
@@ -273,6 +275,29 @@ theorem wrong_writes_unsafe_edits_fails_refusal : ¬ RefusalChangesNothing write
 theorem wrong_refuses_without_token_fails_refusal : ¬ RefusalChangesNothing refusesWithoutToken :=
   fun h => absurd ((h parse 1 three (storedAt three 0) today everyWeek rfl).1 .noSuchToken
     (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_always_inserts_fails_impossible :
+    ¬ NeverWritesAnImpossibleValue alwaysInserts := fun h =>
+  absurd (h parse 1 three (storedAt three 0) today (.setRepeat (.every ⟨0, .week⟩) none) rfl
+    (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_always_inserts_due_fails_impossible :
+    ¬ NeverWritesAnImpossibleValue alwaysInserts := fun h =>
+  absurd (h parse 1 three (storedAt three 0) today (.setDue (d 2026 2 30)) rfl
+    (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_never_sets_fails_writes : ¬ WritesWhenTheParserSeesOnlyTheEdit neverSets := fun h =>
+  absurd (h parse 1 three (storedAt three 0) today everyWeek (entryAt three 0)
+    (newTask three 0 everyWeek) (firstPlan three 0 everyWeek) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_never_sets_due_fails_writes :
+    ¬ WritesWhenTheParserSeesOnlyTheEdit neverSets := fun h =>
+  absurd (h parse 1 three (storedAt three 0) today dueLater (entryAt three 0)
+    (newTask three 0 dueLater) (firstPlan three 0 dueLater) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)) (by decide +kernel)
 
 theorem wrong_no_unit_fails_intervals :
     ¬ IntervalsRoundTrip parseInterval (fun i => (formatInterval i).dropLast) := fun h =>

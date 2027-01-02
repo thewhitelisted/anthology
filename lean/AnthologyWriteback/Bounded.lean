@@ -1,4 +1,5 @@
 import AnthologyWriteback.IndexCompositionChecks
+import AnthologyWriteback.SetWitnesses
 
 namespace AnthologyWriteback.Bounded
 
@@ -13,6 +14,26 @@ def boundedActions : List Action :=
   [.done, .cancel, .deferDay, .defer (d 2026 12 20), .removeInvalid, .removeRepeat,
     .setRepeat (.after ⟨2, .day⟩) none, .setRepeat (.every ⟨1, .week⟩) (some (d 2026 12 20)),
     .setDue (d 2026 12 20)]
+
+def setActions : List Action :=
+  boundedActions.filter setsTokens ++
+    [.setRepeat (.every ⟨1, .week⟩) none, .setRepeat (.after ⟨2, .day⟩) (some (d 2026 12 20))]
+
+def setDocs : List Bytes :=
+  boundedDocs ++ [hardBreak, unclosed, splitLink, boxThenRepeat, gluedTag, linkedDate]
+
+def checkSetOne (file : Bytes) (a : Action) (e : Entry) : Bool :=
+  let text := bodyOf file
+  let r := run Examples.parse 1 file (.act (storedAt file e.offset) today a)
+  let next := bodyOf r.file
+  decide (ReadsTheEditAlone Examples.parse 1 text e today a) &&
+    (!r.verdict.isWritten || (entriesOf Examples.parse 1 next).any (fun after =>
+      after.offset == e.offset && (asked a).all (fun m =>
+        (validTokens next after.source m).length == max 1 (validTokens text e.source m).length)))
+
+def setAllPass : Bool :=
+  setDocs.all (fun file => (entriesOf Examples.parse 1 (bodyOf file)).all (fun e =>
+    setActions.all (fun a => checkSetOne file a e)))
 
 def checkLocateOne (held file : Bytes) (offset : Nat) : Bool :=
   let s := storedAt held offset
@@ -125,6 +146,7 @@ def compositionAllPass : Bool :=
 
 #guard locateAllPass == true
 #guard runAllPass == true
+#guard setAllPass == true
 #guard feedAllPass == true
 #guard compositionAllPass == true
 

@@ -6,7 +6,15 @@ import AnthologyWriteback.UndoProofs
 import AnthologyWriteback.CompositionProofs
 import AnthologyWriteback.ParserProofs
 import AnthologyWriteback.ActedProofs
+import AnthologyWriteback.SetPlans
+import AnthologyWriteback.SetSteps
+import AnthologyWriteback.SetTasks
+import AnthologyWriteback.SetEdits
+import AnthologyWriteback.SetPairs
+import AnthologyWriteback.SetAims
 import AnthologyWriteback.WriteProofs
+import AnthologyWriteback.SetProofs
+import AnthologyWriteback.SetOutside
 import AnthologyWriteback.SessionHelpers
 import AnthologyWriteback.SessionProofs
 import AnthologyWriteback.SessionStepProofs

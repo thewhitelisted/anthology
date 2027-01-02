@@ -1,4 +1,5 @@
 import AnthologyWriteback.BasicProofs
+import AnthologyWriteback.SetPlans
 
 namespace AnthologyWriteback
 
@@ -423,34 +424,6 @@ theorem place_eq_none_iff_spots (rc : Receipt) (text : Bytes) :
       rw [h] at hmem
       cases hmem
 
-theorem digitByte_not_eol (n : Nat) (h : n < 10) : (!isEol (digitByte n)) = true := by
-  have : ∀ k : Fin 10, (!isEol (digitByte k.val)) = true := by decide
-  exact this ⟨n, h⟩
-
-theorem formatDate_no_eol (d : Date) : (formatDate d).all (fun b => !isEol b) = true := by
-  have hmod : ∀ n : Int, (!isEol (digit n)) = true := by
-    intro n
-    have h0 : 0 ≤ n % 10 := Int.emod_nonneg n (by omega)
-    have h1 : n % 10 < 10 := Int.emod_lt_of_pos n (by omega)
-    have hlt : (n % 10).toNat < 10 := by omega
-    exact digitByte_not_eol (n % 10).toNat hlt
-  have h45 : (!isEol 45) = true := by decide
-  simp only [formatDate, List.all_cons, List.all_nil, hmod, h45, Bool.and_self]
-
-theorem schedText_no_eol (d : Date) : (schedText d).all (fun b => !isEol b) = true := by
-  have hpre : ([32, 64] ++ schedName ++ [40]).all (fun b => !isEol b) = true := by decide
-  have h41 : (!isEol 41) = true := by decide
-  simp only [schedText, List.all_append, List.all_cons, List.all_nil, hpre,
-    formatDate_no_eol, h41, Bool.and_self]
-
-theorem tokenOk_bounds {text : Bytes} {t : Token} (h : tokenOk text t = true) :
-    t.name.start = t.span.start + 1 ∧ t.arg.start = t.name.stop + 1 ∧
-    t.span.stop = t.arg.stop + 1 ∧ t.name.start < t.name.stop ∧ t.arg.start ≤ t.arg.stop ∧
-    text[t.arg.stop]? = some 41 := by
-  simp only [tokenOk, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
-  exact ⟨h.1.1.1.1.1.1.1.1.1, h.1.1.1.1.1.1.1.1.2, h.1.1.1.1.1.1.1.2,
-    h.1.1.1.1.1.1.2, h.1.1.1.1.1.2, h.1.1.2⟩
-
 theorem cutEdit_in_line {text : Bytes} {r : TaskSyntax} {t : Token}
     (ok : lineOk text r = true) (ht : t ∈ r.lineTokens text) :
     let e := cutEdit text t
@@ -533,13 +506,6 @@ theorem cutEdit_pairwise {text : Bytes} {ts : List Token}
         simp only [Bool.and_eq_true] at hb'
         exact hsub hb'.1
       | false => simp [hb']; exact hle
-
-set_option warningAsError false in
-theorem set_tokens_insideLine {path : Nat} {text : Bytes} {r : TaskSyntax} {new : Task} {a : Action}
-    {edits : List Splice} (ok : lineOk text r = true) (hset : setsTokens a = true)
-    (hed : edits ∈ permitted text r (taskOf path text r) new a) :
-    insideLine text (r.lineStart text) edits = true := by
-  sorry
 
 theorem permitted_insideLine {parse : Parser} {path : Nat} {text : Bytes} {e : Entry}
     {today : Date} {a : Action} {new : Task} {edits : List Splice}

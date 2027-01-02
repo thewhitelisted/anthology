@@ -121,6 +121,12 @@ def parseAction (s : String) : Option Action :=
   | ['i'] => some .removeInvalid
   | ['r'] => some .removeRepeat
   | 'd' :: rest => (parseDate (String.ofList rest)).map .defer
+  | 'u' :: rest => (parseDate (String.ofList rest)).map .setDue
+  | 's' :: rest => do
+    let [rule, sched] := (String.ofList rest).splitOn "," | none
+    let some rule ← parseRule rule | none
+    if sched = "-" then pure (.setRepeat rule none)
+    else pure (.setRepeat rule (some (← parseDate sched)))
   | _ => none
 
 def parseLoc (s : String) : Option Loc := do

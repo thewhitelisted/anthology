@@ -817,24 +817,91 @@ theorem lineOk_checkbox_bytes {text : Bytes} {r : TaskSyntax} (hok : lineOk text
   · rw [htxt, hst, List.append_assoc, List.getElem?_append_right (by omega)]
     simp
 
-set_option warningAsError false in
-theorem set_tokens_boundaries {text : Bytes} {r : TaskSyntax} {old new : Task} {a : Action}
-    {edits : List Splice} (htok : taskOk text r = true) (hset : setsTokens a = true)
-    (he : edits ∈ permitted text r old new a) :
+theorem places_boundary {text : Bytes} {r : TaskSyntax} {at_ : Nat} (hlok : lineOk text r = true)
+    (hat : at_ ∈ places text r) : IsUtf8Boundary text at_ ∧ r.checkbox.stop ≤ at_ := by
+  have hcb := lineOk_checkbox_bytes hlok
+  have hbox_in := box_inside hlok
+  rcases List.mem_append.1 hat with h1 | h2
+  · obtain ⟨hr, hbt⟩ := List.mem_filter.1 h1
+    have hrange : r.checkbox.stop ≤ at_ ∧ at_ ≤ r.lineStop text := by
+      rw [List.range_eq_range', List.drop_range'] at hr
+      have := List.mem_range'_1.1 hr
+      omega
+    simp only [beforeTrailingBlanks, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hbt
+    refine ⟨⟨by omega, ?_⟩, hrange.1⟩
+    by_cases heq : at_ = r.lineStop text
+    · by_cases hend : at_ = text.length
+      · exact Or.inr (Or.inl hend)
+      · have heol : ∃ c, text[at_]? = some c ∧ isEol c = true := by
+          have hlt : at_ < text.length := by omega
+          refine ⟨text[at_], List.getElem?_eq_getElem hlt, ?_⟩
+          have hls := (line_is_the_whole_line text r.checkbox.start).1 (by omega)
+          have hnext := hls.1.2.2.2.1
+          have hstart_le : lineStart text r.checkbox.start + (lineAt text r.checkbox.start).length =
+              r.lineStop text := by
+            have hlen := slice_length text (a := lineStart text r.checkbox.start) (b := r.lineStop text) hbox_in.2
+            show lineStart text r.checkbox.start + (slice text ⟨lineStart text r.checkbox.start, r.lineStop text⟩).length = r.lineStop text
+            have hle_s : lineStart text r.checkbox.start ≤ r.checkbox.start := by
+              simp [lineStart]; omega
+            rw [hlen]; omega
+          rw [hstart_le, ← heq, List.drop_eq_getElem_cons hlt] at hnext
+          rw [List.head?_cons] at hnext
+          simpa using hnext
+        obtain ⟨c, hc, hce⟩ := heol
+        have hlt : c.toNat < 128 := by simp [isEol] at hce; rcases hce with rfl | rfl <;> decide
+        exact Or.inr (Or.inr (Or.inl ⟨c, hc, hlt⟩))
+    · have hlt : at_ < r.lineStop text := by omega
+      have hbl := List.all_eq_true.1 hbt.1 text[at_] (by
+        have hget := slice_reads_the_bytes_of_the_span text ⟨at_, r.lineStop text⟩ 0
+        simp only [Nat.add_zero] at hget
+        rw [ite_eq_left (by omega)] at hget
+        rw [List.getElem?_eq_getElem (by omega : at_ < text.length)] at hget
+        exact List.mem_of_getElem? hget)
+      have hclt : text[at_].toNat < 128 := by simp [isBlank] at hbl; rcases hbl with h | h <;> simp [h]
+      exact Or.inr (Or.inr (Or.inl ⟨text[at_], List.getElem?_eq_getElem (by omega), hclt⟩))
+  · rw [List.mem_singleton] at h2
+    subst h2
+    exact ⟨⟨by omega, Or.inr (Or.inr (Or.inr ⟨by omega, 93, by
+      rw [show r.checkbox.stop - 1 = r.checkbox.start + 2 by omega]; exact hcb.2.2.2.2, by decide⟩))⟩,
+      Nat.le_refl _⟩
+
+theorem set_tokens_boundaries {path : Nat} {text : Bytes} {r : TaskSyntax} {new : Task} {a : Action}
+    {edits : List Splice} (hlok : lineOk text r = true) (hset : setsTokens a = true)
+    (he : edits ∈ permitted text r (taskOf path text r) new a) :
     ∀ ed ∈ edits, r.checkbox.start + 1 ≤ ed.span.start ∧ (∀ b ∈ ed.put, b.toNat < 128) ∧
       IsUtf8Boundary text ed.span.start ∧ IsUtf8Boundary text ed.span.stop := by
-  sorry
+  intro ed hed
+  obtain ⟨m, _, puts⟩ := set_edits_put (set_cases hlok hset he) ed hed
+  have hcb := lineOk_checkbox_bytes hlok
+  have bounds := puts_bounds hlok puts
+  refine ⟨by omega, fun b hb => ?_, ?_⟩
+  · have line := List.all_eq_true.1 (puts_line puts) b hb
+    simp only [lineByte, Bool.and_eq_true, decide_eq_true_eq] at line
+    exact line.2
+  · rcases puts with ⟨_, p, hp, rfl⟩ | ⟨t, rest, list, h⟩
+    · have hat : p ∈ places text r := by rw [places_are hlok]; simpa using hp
+      have hbd := places_boundary hlok hat
+      exact ⟨hbd.1, hbd.1⟩
+    · obtain ⟨on, _⟩ := valid_on_line (show t ∈ validTokens text r m by rw [list]; simp)
+      have htb := tokenOk_boundaries (line_token hlok on).1
+      rcases h with ⟨_, rfl⟩ | ⟨d, _, rfl⟩
+      · exact ⟨⟨by dsimp only; omega, Or.inr (Or.inr (Or.inl ⟨64, htb.2.2.2.2.2.2.1, by decide⟩))⟩,
+          ⟨htb.2.2.2.2.2.1, Or.inr (Or.inr (Or.inr ⟨by dsimp only; omega, 41,
+            htb.2.2.2.2.2.2.2.2.2, by decide⟩))⟩⟩
+      · exact ⟨⟨by dsimp only; omega, Or.inr (Or.inr (Or.inr ⟨by dsimp only; omega, 40,
+            htb.2.2.2.2.2.2.2.1, by decide⟩))⟩,
+          ⟨by dsimp only; omega, Or.inr (Or.inr (Or.inl ⟨41, htb.2.2.2.2.2.2.2.2.1, by decide⟩))⟩⟩
 
-theorem permitted_boundaries {text : Bytes} {r : TaskSyntax} {old new : Task} {a : Action}
+theorem permitted_boundaries {path : Nat} {text : Bytes} {r : TaskSyntax} {old new : Task} {a : Action}
     {edits : List Splice}
     (htok : taskOk text r = true)
+    (hold : old = taskOf path text r)
     (he : edits ∈ permitted text r old new a) :
     ∀ ed ∈ edits,
       r.checkbox.start + 1 ≤ ed.span.start ∧
       (∀ b ∈ ed.put, b.toNat < 128) ∧
       IsUtf8Boundary text ed.span.start ∧
       IsUtf8Boundary text ed.span.stop := by
-  have htok' := htok
   simp only [taskOk, Bool.and_eq_true] at htok
   obtain ⟨⟨⟨hlok, htoks⟩, _⟩, _⟩ := htok
   have hcb := lineOk_checkbox_bytes hlok
@@ -861,50 +928,7 @@ theorem permitted_boundaries {text : Bytes} {r : TaskSyntax} {old new : Task} {a
         ⟨by omega, Or.inr (Or.inr (Or.inr ⟨by omega, 40, htb.2.2.2.2.2.2.2.1, by decide⟩))⟩,
         ⟨by omega, Or.inr (Or.inr (Or.inl ⟨41, htb.2.2.2.2.2.2.2.2.1, by decide⟩))⟩⟩
     · obtain ⟨at_, hat, rfl⟩ := List.mem_map.1 hed
-      have hbd : IsUtf8Boundary text at_ ∧ r.checkbox.stop ≤ at_ := by
-        rcases List.mem_append.1 hat with h1 | h2
-        · obtain ⟨hr, hbt⟩ := List.mem_filter.1 h1
-          have hrange : r.checkbox.stop ≤ at_ ∧ at_ ≤ r.lineStop text := by
-            rw [List.range_eq_range', List.drop_range'] at hr
-            have := List.mem_range'_1.1 hr
-            omega
-          simp only [beforeTrailingBlanks, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hbt
-          refine ⟨⟨by omega, ?_⟩, hrange.1⟩
-          by_cases heq : at_ = r.lineStop text
-          · by_cases hend : at_ = text.length
-            · exact Or.inr (Or.inl hend)
-            · have heol : ∃ c, text[at_]? = some c ∧ isEol c = true := by
-                have hlt : at_ < text.length := by omega
-                refine ⟨text[at_], List.getElem?_eq_getElem hlt, ?_⟩
-                have hls := (line_is_the_whole_line text r.checkbox.start).1 (by omega)
-                have hnext := hls.1.2.2.2.1
-                have hstart_le : lineStart text r.checkbox.start + (lineAt text r.checkbox.start).length =
-                    r.lineStop text := by
-                  have hlen := slice_length text (a := lineStart text r.checkbox.start) (b := r.lineStop text) hbox_in.2
-                  show lineStart text r.checkbox.start + (slice text ⟨lineStart text r.checkbox.start, r.lineStop text⟩).length = r.lineStop text
-                  have hle_s : lineStart text r.checkbox.start ≤ r.checkbox.start := by
-                    simp [lineStart]; omega
-                  rw [hlen]; omega
-                rw [hstart_le, ← heq, List.drop_eq_getElem_cons hlt] at hnext
-                rw [List.head?_cons] at hnext
-                simpa using hnext
-              obtain ⟨c, hc, hce⟩ := heol
-              have hlt : c.toNat < 128 := by simp [isEol] at hce; rcases hce with rfl | rfl <;> decide
-              exact Or.inr (Or.inr (Or.inl ⟨c, hc, hlt⟩))
-          · have hlt : at_ < r.lineStop text := by omega
-            have hbl := List.all_eq_true.1 hbt.1 text[at_] (by
-              have hget := slice_reads_the_bytes_of_the_span text ⟨at_, r.lineStop text⟩ 0
-              simp only [Nat.add_zero] at hget
-              rw [ite_eq_left (by omega)] at hget
-              rw [List.getElem?_eq_getElem (by omega : at_ < text.length)] at hget
-              exact List.mem_of_getElem? hget)
-            have hclt : text[at_].toNat < 128 := by simp [isBlank] at hbl; rcases hbl with h | h <;> simp [h]
-            exact Or.inr (Or.inr (Or.inl ⟨text[at_], List.getElem?_eq_getElem (by omega), hclt⟩))
-        · rw [List.mem_singleton] at h2
-          subst h2
-          exact ⟨⟨by omega, Or.inr (Or.inr (Or.inr ⟨by omega, 93, by
-            rw [show r.checkbox.stop - 1 = r.checkbox.start + 2 by omega]; exact hcb.2.2.2.2, by decide⟩))⟩,
-            Nat.le_refl _⟩
+      have hbd := places_boundary hlok hat
       dsimp only
       exact ⟨by omega, schedText_ascii d, hbd.1, hbd.1⟩
   have hdue_ed : ∀ d ed, ed ∈ dueEdits text r d →
@@ -968,8 +992,8 @@ theorem permitted_boundaries {text : Bytes} {r : TaskSyntax} {old new : Task} {a
       ⟨by omega, Or.inr (Or.inr (Or.inl ⟨32, hcb.2.2.2.1, by decide⟩))⟩,
       ⟨by omega, Or.inr (Or.inr (Or.inl ⟨93, hcb.2.2.2.2, by decide⟩))⟩⟩
   cases a with
-  | setRepeat _ _ => exact set_tokens_boundaries htok' rfl he
-  | setDue _ => exact set_tokens_boundaries htok' rfl he
+  | setRepeat _ _ => subst hold; exact set_tokens_boundaries hlok rfl he
+  | setDue _ => subst hold; exact set_tokens_boundaries hlok rfl he
   | cancel =>
     simp only [permitted, List.mem_singleton] at he
     subst he

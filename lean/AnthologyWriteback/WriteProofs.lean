@@ -1,4 +1,5 @@
 import AnthologyWriteback.ActedProofs
+import AnthologyWriteback.SetAims
 
 namespace AnthologyWriteback
 
@@ -328,7 +329,7 @@ theorem actedSyntax_toFacts {parse : Parser} {path : Nat} {text : Bytes}
     intro ⟨hls, htf⟩
     simp only [entryOf, htf]
     congr 1
-    have hcb_le := fun ed hed => (permitted_boundaries htok hedits ed hed).1
+    have hcb_le := fun ed hed => (permitted_boundaries htok rfl hedits ed hed).1
     obtain ⟨hls_cb, _⟩ := splice_lineStop_of_cb hlok hin hok hcb_le
     have hcb_sh : shiftSpan edits r.checkbox = r.checkbox :=
       shiftSpan_eq_self (fun ed hed => ⟨by have := hcb_le ed hed; omega, (hok.1 ed hed).1⟩)
@@ -1440,7 +1441,6 @@ theorem actedSyntax_toFacts {parse : Parser} {path : Nat} {text : Bytes}
                         · right; rw [← hmean_other t ht h2]; exact hm')).symm)
                     rfl rfl rfl
 
-set_option warningAsError false in
 theorem setSyntax_toFacts {parse : Parser} {path : Nat} {text : Bytes}
     {e : Entry} {today : Date} {a : Action} {new : Task} {edits : List Splice}
     (he : e ∈ entriesOf parse path text)
@@ -1449,13 +1449,24 @@ theorem setSyntax_toFacts {parse : Parser} {path : Nat} {text : Bytes}
     (hnew : new ∈ outcomes e today a)
     (hedits : edits ∈ permitted text e.source e.task new a)
     (hsa : editStandsAlone text (parse text) e.source a edits = true)
-    (hset : setsTokens a = true)
-    (hin : insideLine text e.offset edits = true)
-    (hok : InOrderWithin text edits) :
+    (hset : setsTokens a = true) :
     let next := splice text edits
     (entryOf path next (setSyntax e.source edits)).toFacts =
       ⟨reflag new, lineAt next e.offset⟩ := by
-  sorry
+  obtain ⟨r, _, rfl⟩ := List.mem_map.1 he
+  have lands : Lands path text r a (splice text edits) (setSyntax r edits) :=
+    set_lands htok hdefer hset hedits hsa
+  have starts : lineStart (splice text edits) (setSyntax r edits).checkbox.start =
+      lineStart text r.checkbox.start :=
+    (congrArg (fun t => t.loc.offset) lands.task).trans
+      (congrArg (fun k => k.1.offset) (set_keeps a (taskOf path text r)))
+  have asked_ : new = setTask a (taskOf path text r) := acts_as_asked hset (acted hnew)
+  have whole := isLineAt_is_lineAt
+    (isLineAt_everywhere (splice text edits) (setSyntax r edits).checkbox.start)
+  show (⟨taskOf path (splice text edits) (setSyntax r edits),
+    lineAt (splice text edits) (setSyntax r edits).checkbox.start⟩ : Facts) =
+      ⟨reflag new, lineAt (splice text edits) (lineStart text r.checkbox.start)⟩
+  rw [lands.task, ← asked_, ← starts, whole.2]
 
 theorem isStoredTask_unique {file : Bytes} {entries : List Entry} {s : Stored} {e1 e2 : Entry}
     (h1 : IsStoredTask file entries s e1) (hm2 : e2 ∈ entries) (hc2 : Candidate file s e2) :
@@ -1503,6 +1514,9 @@ theorem writes_when_the_parser_sees_only_the_edit_proof : WritesWhenTheParserSee
   have he : e ∈ entriesOf parse path text := hstored.1
   have hlok : lineOk text e.source = true := by
     simp only [taskOk, Bool.and_eq_true] at htok; exact htok.1.1.1
+  have hold : e.task = taskOf path text e.source := by
+    obtain ⟨r, _, rfl⟩ := List.mem_map.1 he
+    rfl
   have hin := permitted_insideLine he hlok hnew hedits
   have hok : InOrderWithin text edits := by
     simp only [insideLine, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at hin
@@ -1526,12 +1540,12 @@ theorem writes_when_the_parser_sees_only_the_edit_proof : WritesWhenTheParserSee
     unfold faithful
     simp only [Bool.and_eq_true, decide_eq_true_eq]
     refine ⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩
-    · have hbd := permitted_boundaries htok hedits
+    · have hbd := permitted_boundaries htok hold hedits
       exact isUtf8_spliceFrom text edits 0 (by simpa using isUtf8_bodyOf hutf8)
         (fun ed hed => ⟨Nat.zero_le _, (hok.1 ed hed).1, (hok.1 ed hed).2,
           (hbd ed hed).2.1, (hbd ed hed).2.2.1, (hbd ed hed).2.2.2⟩) hok.2
     · have hcb := lineOk_checkbox_bytes hlok
-      have hbd := permitted_boundaries htok hedits
+      have hbd := permitted_boundaries htok hold hedits
       by_cases h3 : 3 ≤ e.source.checkbox.start
       · have htk := splice_take_before_all (k := 3) (by omega)
           (fun ed hed => ⟨by have := (hbd ed hed).1; omega, (hok.1 ed hed).1, (hok.1 ed hed).2⟩)
@@ -1603,7 +1617,7 @@ theorem writes_when_the_parser_sees_only_the_edit_proof : WritesWhenTheParserSee
         simp only [↓reduceIte, h1]
         unfold syntaxAfter
         cases hset : setsTokens a with
-        | true => exact setSyntax_toFacts he htok hdefer hnew hedits hsa hset hin hok
+        | true => exact setSyntax_toFacts he htok hdefer hnew hedits hsa hset
         | false => exact actedSyntax_toFacts he htok htoday hdefer hnew hedits hsa hset hin hok
       · simp only [hxr, ↓reduceIte]
         have hoff_ne : (entryOf path text x).offset ≠ e.offset := by

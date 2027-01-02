@@ -354,12 +354,17 @@ def putRule (text : Bytes) (r : TaskSyntax) (rule : Rule) : List (List Splice) :
   | some (t, _) => [[⟨t.span, ruleText rule⟩]]
   | none => insertToken text r (ruleText rule)
 
+def repeatFirst (a b : List Splice) : List Splice :=
+  match a, b with
+  | [x], [y] => if x.span.stop ≤ y.span.start then [x, y] else [y, x]
+  | _, _ => a ++ b
+
 def putRepeat (text : Bytes) (r : TaskSyntax) (rule : Rule) (to : Option Date) :
     List (List Splice) :=
   let rules := putRule text r rule
   let scheds := setSched text r to
-  if rules.length = scheds.length then List.zipWith inOrder rules scheds
-  else rules.flatMap (fun x => scheds.map (inOrder x))
+  if rules.length = scheds.length then List.zipWith repeatFirst rules scheds
+  else rules.flatMap (fun x => scheds.map (repeatFirst x))
 
 def putDue (text : Bytes) (r : TaskSyntax) (d : Date) : List (List Splice) :=
   if (dueTokens text r).isEmpty then insertToken text r (dueText d) else [setDue text r (some d)]

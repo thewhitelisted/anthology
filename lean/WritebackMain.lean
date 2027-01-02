@@ -38,6 +38,15 @@ def parseDateStr (s : String) : Option Date :=
 def showDateStr (d : Date) : String :=
   String.ofList ((formatDate d).map (fun x => Char.ofNat x.toNat))
 
+def parseRuleStr (s : String) : Option Rule :=
+  match s.toList with
+  | 'e' :: rest => (parseInterval (b (String.ofList rest))).map .every
+  | 'a' :: rest => (parseInterval (b (String.ofList rest))).map .after
+  | _ => none
+
+def parseOptDate (s : String) : Option (Option Date) :=
+  if s = "-" then some none else (parseDateStr s).map some
+
 def parseAction (s : String) : Option Action :=
   if s = "done" then some .done
   else if s = "cancel" then some .cancel
@@ -46,6 +55,8 @@ def parseAction (s : String) : Option Action :=
   else if s = "removeRepeat" then some .removeRepeat
   else match s.splitOn ":" with
     | ["defer", d] => (parseDateStr d).map .defer
+    | ["setRepeat", rule, d] => do pure (.setRepeat (← parseRuleStr rule) (← parseOptDate d))
+    | ["setDue", d] => (parseDateStr d).map .setDue
     | _ => none
 
 def showStatus : Status → String
