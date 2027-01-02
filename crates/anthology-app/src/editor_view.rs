@@ -70,12 +70,14 @@ use crate::vim_host::{VimHost, selection_ranges_for_paint};
 mod date_confirm;
 mod editing_helpers;
 mod math_paint;
+mod smart_paste;
 
 use editing_helpers::{
     auto_close_pair, is_closed_token, is_closing_delim, is_escaped_at, is_in_code_or_verbatim,
-    next_char_allows_autoclose, normalize_paste_line_endings, paste_url_over_selection,
+    next_char_allows_autoclose, normalize_paste_line_endings,
 };
 use math_paint::{MathPaintItem, math_paint_items};
+pub use smart_paste::smart_paste_text;
 
 const EDITOR_PADDING_X: f32 = 52.0;
 pub const CODE_BLOCK_PAD_X: f32 = 14.0;
@@ -1162,10 +1164,10 @@ impl EditorView {
     fn active_note_rel(&self) -> Option<PathBuf> {
         let root = self.vault_root.as_deref()?;
         let note_text = self.note.text();
-        let path = note_text.file_path()?;
-        relative_session_path(root, path)
+        let path = note_text.link_base_path()?;
+        relative_session_path(root, &path)
             .or_else(|| {
-                let canon_file = std::fs::canonicalize(path).ok()?;
+                let canon_file = std::fs::canonicalize(&path).ok()?;
                 let canon_root = std::fs::canonicalize(root).ok()?;
                 relative_session_path(&canon_root, &canon_file)
             })
@@ -2625,9 +2627,12 @@ impl EditorView {
                 return;
             }
             if let Some(text) = item.text() {
-                let selected = self.note.state().selected_text();
-                let link = selected.and_then(|selected| paste_url_over_selection(&selected, &text));
-                self.insert_external_text(link.as_deref().unwrap_or(&text), cx);
+                let pasted = {
+                    let state = self.note.state();
+                    let range = state.selected_range();
+                    smart_paste_text(&state.text(), state.document(), range, &text)
+                };
+                self.insert_external_text(&pasted, cx);
             }
         }
     }
@@ -2788,7 +2793,6 @@ impl EditorView {
         };
         self.refresh_today();
         let previous_status = self.note.state().status_message().to_owned();
-        let was_dirty = self.note.state().is_dirty();
         let result = self
             .vim
             .registry()
@@ -2796,7 +2800,7 @@ impl EditorView {
         self.vim.notify_edited(&result.applied);
         self.vim.settle_normal_caret(&mut self.note.state());
         self.start_completion_feedback(previous_status, result.repeat_completions);
-        if name.as_str() == "file.save" && was_dirty && !self.note.state().is_dirty() {
+        if result.saved {
             cx.emit(EditorEvent::Saved);
         }
         if let Some(action) = result.action {
@@ -3934,7 +3938,7 @@ impl Element for EditorCanvasElement {
                 view.math_cache.clone(),
                 view.shaped_line_cache.clone(),
                 view.image_cache.clone(),
-                view.note.text().file_path().map(Path::to_path_buf),
+                view.note.text().link_base_path(),
                 view.vault_root.clone(),
                 view.source_mode,
                 num,

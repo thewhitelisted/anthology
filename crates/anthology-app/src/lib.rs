@@ -9,6 +9,7 @@ pub mod command_palette;
 pub mod command_registry;
 pub mod crash_log;
 pub mod date_popover;
+pub mod draft_recovery;
 mod editor_banners;
 mod editor_images;
 pub mod editor_state;
@@ -83,7 +84,8 @@ pub use date_popover::{
 };
 pub use editor_state::{
     BufferChange, BufferState, DocumentSource, EditStamp, EditorSaveError, EditorState,
-    MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
+    MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition, derive_draft_stem,
+    resolve_draft_save_path,
 };
 pub use editor_view::{
     CancelTask, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, DeleteToLineEnd,
@@ -94,7 +96,8 @@ pub use editor_view::{
     ToggleBulletLine, ToggleCode, ToggleItalic, ToggleSourceMode, ToggleStrikethrough, ToggleTask,
     ToggleTaskLine, Undo, WordLeft, WordRight, bind_editor_keys,
     collapsed_display_math_center_offset, editor_key_bindings, heading_hang_offset,
-    overlay_scrollbar_geometry, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
+    overlay_scrollbar_geometry, resolve_ime_selection, smart_paste_text, utf8_offset_to_utf16,
+    utf16_offset_to_utf8,
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
 pub use file_tree::{
@@ -159,9 +162,8 @@ pub use vault_picker::{
     LocateAction, MISSING_LABEL, MissingVaultItem, PICKER_HEADER, PICKER_W, RecentVaultItem,
     RefusalKind, SHEET_W, SnapshotInspector, VAULT_PICKER_MIN_H, VAULT_PICKER_MIN_W,
     VAULT_PICKER_SIDEBAR_W, VAULT_PICKER_TITLEBAR_H, VAULT_PICKER_WIN_H, VAULT_PICKER_WIN_W,
-    VaultPaths, VaultPickerState, VaultRegistryController, VaultSheet, create_new_note_in_dir,
-    format_last_opened, shorten_home_path, shorten_path_with_home, vault_display_name,
-    vault_paths_for_id,
+    VaultPaths, VaultPickerState, VaultRegistryController, VaultSheet, format_last_opened,
+    shorten_home_path, shorten_path_with_home, vault_display_name, vault_paths_for_id,
 };
 pub use vault_picker_window::{VaultPickerWindow, default_registry_controller};
 pub use versions::{
