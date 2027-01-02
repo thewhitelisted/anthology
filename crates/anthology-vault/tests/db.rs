@@ -1531,8 +1531,16 @@ fn file_versions_batch_insert_limit_count_and_clear() {
     assert_eq!(updated[0].blob_oid, "blob2_updated");
     assert_eq!(updated[0].timestamp, 1_700_000_400);
 
+    assert_eq!(db.indexed_version_tip().expect("no tip"), None);
+    for tip in ["first", "second"] {
+        db.set_indexed_version_tip(tip).expect("set tip");
+        let stored = db.indexed_version_tip().expect("tip");
+        assert_eq!(stored.as_deref(), Some(tip));
+    }
+
     db.clear_file_versions().expect("clear");
     assert_eq!(db.count_file_versions().expect("after clear"), 0);
+    assert_eq!(db.indexed_version_tip().expect("cleared tip"), None);
     assert!(
         db.list_file_versions("notes/a.md")
             .expect("empty")

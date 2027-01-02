@@ -1,4 +1,4 @@
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::VaultDb;
 use super::types::{DbError, FileVersion};
@@ -52,7 +52,28 @@ impl VaultDb {
     }
 
     pub fn clear_file_versions(&mut self) -> Result<(), DbError> {
-        self.conn.execute("DELETE FROM file_versions", [])?;
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM version_index", [])?;
+        tx.execute("DELETE FROM file_versions", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn indexed_version_tip(&self) -> Result<Option<String>, DbError> {
+        Ok(self
+            .conn
+            .query_row("SELECT tip FROM version_index WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    pub fn set_indexed_version_tip(&mut self, commit_oid: &str) -> Result<(), DbError> {
+        self.conn.execute(
+            "INSERT INTO version_index (id, tip) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET tip = excluded.tip",
+            params![commit_oid],
+        )?;
         Ok(())
     }
 

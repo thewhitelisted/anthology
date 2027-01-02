@@ -8,6 +8,7 @@ pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "tasks",
     "fts_notes",
     "file_versions",
+    "version_index",
     "index_files",
     "index_folders",
     "index_unreadable",
@@ -109,6 +110,11 @@ CREATE TABLE file_versions (
 );
 
 CREATE INDEX idx_file_versions_path_ts ON file_versions(path, timestamp DESC);
+
+CREATE TABLE version_index (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    tip TEXT NOT NULL
+);
 
 CREATE TABLE index_files (
     path BLOB PRIMARY KEY,

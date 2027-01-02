@@ -246,6 +246,7 @@ fn ask_every_read(db: &VaultDb) -> Answers {
     for query in ["payload", "lorem ipsum", "shared", "word2 revision0"] {
         answer(&mut all, "search_fts", db.search_fts(query, 20));
     }
+    answer(&mut all, "indexed_version_tip", db.indexed_version_tip());
     for i in 0..NOTES + 1 {
         let id = 1 + i as i64;
         let path = path_of(i);
@@ -272,6 +273,8 @@ fn ask_every_write(db: &mut VaultDb) -> Answers {
         let recorded = db.record_file_version(&version(i));
         answer(&mut all, "record_file_version", recorded);
     }
+    let marked = db.set_indexed_version_tip("newer");
+    answer(&mut all, "set_indexed_version_tip", marked);
     for i in [1, 3, NOTES + 1] {
         answer(&mut all, "delete_file", db.delete_file(&path_of(i)));
     }
@@ -312,6 +315,7 @@ fn sound() -> &'static Sound {
         gone.body = "freed ".repeat(4000);
         db.upsert_file(&gone).expect("upsert");
         db.delete_file(&gone.path).expect("delete");
+        db.set_indexed_version_tip("tip").expect("tip");
         save_an_index(&mut db);
         db.connection()
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
@@ -915,6 +919,7 @@ fn calls_that_return(table: &str, column: &str) -> &'static [&'static str] {
         ("tasks", "status") => &["tasks_for_file"],
         ("tasks", _) => &["load_open_tasks", "tasks_for_file"],
         ("file_versions", _) => &["file_versions"],
+        ("version_index", _) => &["indexed_version_tip"],
         ("fts_notes_content", "c0") => &["search_fts"],
         (index, _) if index.starts_with("index_") => &["index_load"],
         _ => panic!("say which calls return {table}.{column}"),
