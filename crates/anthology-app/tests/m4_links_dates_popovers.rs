@@ -678,7 +678,52 @@ fn file_rename_aborts_without_data_loss_when_dirty_tab_has_disk_conflict(cx: &mu
         })
         .expect("update window")
         .expect_err("an open conflict blocks the rename");
-    assert_eq!(blocked.to_string(), "Choose a version before renaming");
+    assert_eq!(
+        blocked.to_string(),
+        "Choose a version of \"core.md\" before renaming"
+    );
+}
+
+#[gpui::test]
+fn a_blocked_rename_names_the_first_blocking_note_and_what_to_do(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let (workspace, cx) = open_workspace(cx, dir.path(), Some("projects/core.md"));
+    let core = workspace
+        .read_with(cx, |ws, _| ws.focused_editor().cloned())
+        .expect("core");
+    workspace.update_in(cx, |ws, window, cx| {
+        assert!(ws.open_note_path(Path::new("journal/daily.md"), false, None, window, cx));
+    });
+    let daily = workspace
+        .read_with(cx, |ws, _| ws.focused_editor().cloned())
+        .expect("daily");
+    let rename = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |ws, window, cx| {
+            ws.rename_note_path(Path::new("projects/alpha.md"), "beta", window, cx)
+                .expect_err("blocked")
+                .to_string()
+        })
+    };
+    let deleted =
+        |note: &str| format!("\"{note}\" was deleted on disk. Save or close it before renaming.");
+
+    daily.update(cx, |ed, _| ed.state().mark_deleted_on_disk());
+    assert_eq!(rename(cx), deleted("daily.md"));
+
+    core.update(cx, |ed, _| {
+        ed.state().trigger_external_conflict(b"# Other\n".to_vec());
+    });
+    assert_eq!(
+        rename(cx),
+        "Choose a version of \"core.md\" before renaming"
+    );
+
+    core.update(cx, |ed, _| ed.state().mark_deleted_on_disk());
+    daily.update(cx, |ed, _| {
+        ed.state().trigger_external_conflict(b"# Other\n".to_vec());
+    });
+    assert_eq!(rename(cx), deleted("core.md"));
+    assert!(dir.path().join("projects/alpha.md").is_file());
 }
 
 fn popover_part(cx: &mut VisualTestContext, part: &'static str) -> Option<Bounds<Pixels>> {

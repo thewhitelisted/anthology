@@ -58,7 +58,7 @@ use crate::links_ui::{
     rename_folder_in_vault_to_rel, rename_non_markdown_file_in_vault_to_rel, rename_note_in_vault,
     rename_note_in_vault_to_rel, resolve_ex_edit_path, undo_rename_in_vault,
 };
-use crate::note_views::NoteView;
+use crate::note_views::{NoteText, NoteView};
 use crate::quick_open::{QuickOpenMode, QuickOpenState};
 use crate::session::{
     Session, SessionPane, SessionTab, SessionWindowBounds, relative_session_path, resolve_session,
@@ -168,6 +168,7 @@ pub const CLOSE_CROSS: &str = "\u{00D7}";
 pub const UNSAVED_CLOSE_VIM: &str = "Unsaved changes (use :w to save or :q! to discard)";
 pub const UNSAVED_CLOSE: &str = "Unsaved changes. Save with \u{2318}S";
 pub const CONFLICTED_CLOSE: &str = "Choose a version before closing";
+const TRASH_FOLDER_BODY: &str = "Everything inside goes too.";
 
 pub const MAX_CLOSED_TABS: usize = 20;
 
@@ -358,6 +359,22 @@ pub fn tab_title(file: Option<&Path>) -> String {
         }
         None => "Scratch".to_owned(),
     }
+}
+
+fn rename_block(text: NoteText<'_>) -> Option<RenameError> {
+    if text.close_state() != TabState::Conflicted {
+        return None;
+    }
+    let note = text
+        .file_path()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(if text.has_conflict() {
+        RenameError::Conflicted { note }
+    } else {
+        RenameError::DeletedOnDisk { note }
+    })
 }
 
 pub fn status_fields(
@@ -3175,9 +3192,8 @@ impl WorkspaceView {
         let mut tab_rels: Vec<(Entity<EditorView>, PathBuf)> = Vec::new();
         for pane in self.workspace.panes() {
             for tab in pane.tabs() {
-                let close_state = tab.editor.read(cx).note().text().close_state();
-                if close_state == TabState::Conflicted {
-                    return Err(RenameError::Conflicted);
+                if let Some(blocked) = rename_block(tab.editor.read(cx).note().text()) {
+                    return Err(blocked);
                 }
                 let needs_save = {
                     let text = tab.editor.read(cx).note().text();
@@ -5807,6 +5823,7 @@ impl WorkspaceView {
         let pct = (progress.fraction() * 100.0).clamp(0.0, 100.0);
         div()
             .id("indexing-progress")
+            .debug_selector(|| "indexing-progress".to_owned())
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -6417,6 +6434,7 @@ impl WorkspaceView {
         if let ModalOverlay::ConfirmTrash(state) = modal {
             let sheet = div()
                 .id("confirm-trash-sheet")
+                .debug_selector(|| "confirm-trash-sheet".to_owned())
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
@@ -6444,7 +6462,8 @@ impl WorkspaceView {
                         div()
                             .text_size(px(13.0))
                             .text_color(theme.text_secondary)
-                            .child("Everything inside goes too."),
+                            .debug_selector(|| TRASH_FOLDER_BODY.to_owned())
+                            .child(TRASH_FOLDER_BODY),
                     )
                 })
                 .child(
@@ -6960,7 +6979,11 @@ impl WorkspaceView {
         input_row = input_row.child(right_controls);
 
         let mut footer_right: Option<String> = None;
-        let mut list = div().flex().flex_col().py(px(6.0));
+        let mut list = div()
+            .debug_selector(|| "workspace-modal-list".to_owned())
+            .flex()
+            .flex_col()
+            .py(px(6.0));
         match modal {
             ModalOverlay::QuickOpen(state) => match state.mode() {
                 QuickOpenMode::Files => {
@@ -7519,6 +7542,7 @@ impl WorkspaceView {
 
         let card_base = div()
             .id("workspace-modal-card")
+            .debug_selector(|| "workspace-modal-card".to_owned())
             .w(px(width))
             .bg(theme.surface)
             .rounded(px(10.0))
