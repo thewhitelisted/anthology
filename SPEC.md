@@ -57,7 +57,7 @@ After MVP (still v1):
 
 * **Link form:** relative, angle-bracketed: `[label](<../Projects/My Note.md>)`. Renames/moves rewrite links **into** and **out of** the moved file.
 * **Frontmatter:** YAML frontmatter supported; hidden in live preview on inactive lines. `tags:` and `aliases:` are indexed.
-* **New note location:** same folder as the current note, also for notes created from ⌘K and `[[` (a draft uses the folder it will be saved in); if no note is focused (e.g. Agenda), vault root.
+* **New note location:** same folder as the current note, also for notes created from ⌘P, ⌘K and `[[` (a draft uses the folder it will be saved in); if no note is focused (e.g. Agenda), vault root.
 * **Filenames & note creation:** title as typed (`My Note.md`), with the raw title kept as the `# Title` heading. Sanitization strips `/`, `:`, control characters, and leading/trailing `.` and spaces; strips trailing `.md` case-insensitively and re-trims trailing `.` and spaces after both `.md` stripping and UTF-8/grapheme-safe truncation so `<stem><suffix>.md <= 255` bytes; applies `"Untitled"` fallback last if empty. Collisions are checked case- and Unicode-fold-insensitively using the vault's filename normalizer (so creation, links, and the watcher agree) and append ` 2`, ` 3`, … . Files are always created atomically via `O_CREAT | O_EXCL` (`create_new(true)`) with `EEXIST` retry (` 2`, ` 3`, …) so concurrent external writes cannot be overwritten.
 
 ### Tasks

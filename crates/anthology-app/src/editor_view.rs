@@ -1189,7 +1189,7 @@ impl EditorView {
             .map(PathBuf::from)
     }
 
-    fn current_folder_rel(&self) -> PathBuf {
+    pub(crate) fn current_folder_rel(&self) -> PathBuf {
         self.active_note_rel()
             .and_then(|rel| rel.parent().map(Path::to_path_buf))
             .unwrap_or_default()

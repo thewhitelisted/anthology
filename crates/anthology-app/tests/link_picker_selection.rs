@@ -3,8 +3,8 @@ use std::path::Path;
 
 use anthology_app::vault::DiskVault;
 use anthology_app::{
-    ActiveModal, EditorState, EditorView, OpenLinkPicker, WorkspaceView, bind_editor_keys,
-    bind_workspace_keys,
+    ActiveModal, CloseActiveTab, EditorState, EditorView, OpenFileFinder, OpenLinkPicker,
+    ToggleAgenda, WorkspaceView, bind_editor_keys, bind_workspace_keys,
 };
 use anthology_vim::Mode;
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -88,6 +88,15 @@ impl<'a> Page<'a> {
     fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.cx.run_until_parked();
+    }
+
+    fn create_from_finder(&mut self, title: &str) {
+        self.cx.dispatch_action(OpenFileFinder);
+        self.cx.run_until_parked();
+        for letter in title.chars() {
+            self.keys(&letter.to_string());
+        }
+        self.keys("up enter");
     }
 
     fn query(&mut self) -> Option<String> {
@@ -459,4 +468,57 @@ fn double_brackets_create_in_the_folder_of_the_note(cx: &mut TestAppContext) {
         assert_eq!(page.text(), "[budget](<budget.md>)", "{folder:?}");
         assert!(page.notes().contains(&created.to_owned()), "{folder:?}");
     }
+}
+
+#[gpui::test]
+fn the_finder_creates_in_the_folder_of_the_note(cx: &mut TestAppContext) {
+    for (folder, created) in [
+        (None, "work/budget.md"),
+        (Some("work/area"), "work/area/budget.md"),
+        (Some(""), "budget.md"),
+    ] {
+        let mut page = match folder {
+            None => Page::open(cx, "", &["work/area/old.md"]),
+            Some(folder) => Page::open_draft(cx, folder, ""),
+        };
+        page.create_from_finder("budget");
+        assert!(page.notes().contains(&created.to_owned()), "{folder:?}");
+        assert_eq!(page.notes().len(), 3, "{folder:?}");
+        let opened = focused(&page.workspace, page.cx).read_with(page.cx, |ed, _| {
+            ed.note().text().file_path().map(Path::to_path_buf)
+        });
+        assert!(
+            opened.expect("opened note").ends_with(created),
+            "{folder:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_finder_creates_in_the_vault_root_without_a_note(cx: &mut TestAppContext) {
+    for over_agenda in [false, true] {
+        let mut page = Page::open(cx, "", &[]);
+        if over_agenda {
+            page.cx.dispatch_action(ToggleAgenda);
+        } else {
+            page.cx.dispatch_action(CloseActiveTab);
+        }
+        page.cx.run_until_parked();
+        let (agenda, tabs) = page
+            .workspace
+            .read_with(page.cx, |ws, _| (ws.is_agenda_open(), ws.tab_count()));
+        assert_eq!((agenda, tabs), (over_agenda, usize::from(over_agenda)));
+        page.create_from_finder("budget");
+        assert_eq!(page.notes(), ["budget.md", "work/plan.md"]);
+    }
+}
+
+#[gpui::test]
+fn a_slash_typed_in_the_finder_is_dropped_from_the_name(cx: &mut TestAppContext) {
+    let mut page = Page::open(cx, "", &["people/old.md"]);
+    page.create_from_finder("people/budget");
+    assert_eq!(
+        page.notes(),
+        ["people/old.md", "work/peoplebudget.md", "work/plan.md"]
+    );
 }

@@ -3071,10 +3071,7 @@ impl WorkspaceView {
             return;
         };
         self.capture_modal_return_focus(window);
-        let target_folder_rel = self
-            .active_link_base_rel(cx)
-            .and_then(|rel| rel.parent().map(Path::to_path_buf))
-            .unwrap_or_default();
+        let target_folder_rel = editor.read(cx).current_folder_rel();
         self.modal_input.set_text(initial_query.clone());
         self.modal_input.select_all();
         self.modal_scroll_accum = 0.0;
@@ -3960,7 +3957,12 @@ impl WorkspaceView {
                         state.selected_create_note_title().map(str::to_owned)
                         && let Some(root) = self.vault.as_ref().map(|v| v.root().to_path_buf())
                     {
-                        match create_note_in_folder(&root, Path::new(""), &title) {
+                        let folder = self
+                            .focused_editor()
+                            .filter(|_| !self.agenda.is_open())
+                            .map(|editor| editor.read(cx).current_folder_rel())
+                            .unwrap_or_default();
+                        match create_note_in_folder(&root, &folder, &title) {
                             Ok(created) => {
                                 self.sidebar.file_tree_mut().refresh(self.vault.as_deref());
                                 self.open_note_path(&created.rel_path, split, None, window, cx);
