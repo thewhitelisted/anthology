@@ -27,6 +27,8 @@ const RESTORE_UNRECORDED: &str =
     "The current version could not be recorded, so nothing was restored";
 const RESTORE_MOVING: &str = "The note kept changing, so nothing was restored";
 const REPLACE_UNRECORDED: &str = "Your version could not be recorded, so your text was kept";
+const REPLACE_UNVERSIONED: &str =
+    "This note can\u{2019}t have versions, so no version was kept. Undo brings your text back";
 const VERSION_SAVED: &str = "Version saved";
 const VERSION_UNCHANGED: &str = "No changes since the last version";
 const VERSION_FAILED: &str = "The version could not be saved";
@@ -103,6 +105,7 @@ struct PendingReplace {
     editor: Entity<EditorView>,
     rel_path: String,
     replacement: Replacement,
+    stamp: Option<EditStamp>,
     _expiry: Task<()>,
 }
 
@@ -184,7 +187,7 @@ impl WorkspaceView {
 
     pub fn snapshot_service<'a>(&self, cx: &'a App) -> Option<MutexGuard<'a, SnapshotService>> {
         self.vault_versions()
-            .map(|versions| versions.read(cx).service())
+            .and_then(|versions| versions.read(cx).service())
     }
 
     pub(super) fn refresh_version_branch(&self, cx: &mut Context<Self>) {
@@ -303,7 +306,9 @@ impl WorkspaceView {
             self.version_flow.manual.remove(at);
             match settlement {
                 Settlement::Recorded => self.show_toast(VERSION_SAVED, window, cx),
-                Settlement::Unchanged => self.show_toast(VERSION_UNCHANGED, window, cx),
+                Settlement::Unchanged | Settlement::NeverVersioned => {
+                    self.show_toast(VERSION_UNCHANGED, window, cx)
+                }
                 Settlement::Failed => self.show_error_toast(VERSION_FAILED, window, cx),
             }
         } else if let Some(pending) = self
@@ -494,6 +499,11 @@ impl WorkspaceView {
             self.replace_editor_text(editor, rel_path, replacement, cx);
             return;
         }
+        if replacement != Replacement::FollowDisk {
+            self.version_flow.replaces.retain(|pending| {
+                pending.rel_path != rel_path || pending.replacement != Replacement::FollowDisk
+            });
+        }
         let busy = editor.read(cx).note().text().is_held()
             || self
                 .version_flow
@@ -506,6 +516,7 @@ impl WorkspaceView {
         if replacement != Replacement::FollowDisk {
             editor.update(cx, |editor, cx| editor.hold_typing(cx));
         }
+        let stamp = editor.read(cx).note().text().edit_stamp();
         let request = versions.update(cx, |versions, cx| {
             versions.before_replace(rel_path.clone(), text, cx)
         });
@@ -514,6 +525,7 @@ impl WorkspaceView {
             editor: editor.clone(),
             rel_path,
             replacement,
+            stamp,
             _expiry: self.expire_later(request, window, cx),
         });
     }
@@ -529,22 +541,33 @@ impl WorkspaceView {
             editor,
             rel_path,
             replacement,
+            stamp,
             ..
         } = pending;
-        let recorded = settlement != Settlement::Failed;
+        let may_replace = settlement != Settlement::Failed;
         if replacement != Replacement::FollowDisk {
             editor.update(cx, |editor, cx| editor.release_typing(cx));
         }
         if !self.is_open(&editor) {
             return;
         }
-        if !recorded {
+        if !may_replace {
             self.show_error_toast(REPLACE_UNRECORDED, window, cx);
         }
-        if replacement == Replacement::FollowDisk {
-            self.follow_disk_after_recording(&editor, rel_path, recorded, cx);
-        } else if recorded {
-            self.replace_editor_text(&editor, rel_path, replacement, cx);
+        let replaced = if replacement == Replacement::FollowDisk {
+            let unedited = editor.read(cx).note().text().edit_stamp() == stamp;
+            if may_replace && !unedited && self.follow_missed_change(&editor, window, cx) {
+                return;
+            }
+            self.follow_disk_after_recording(&editor, rel_path, may_replace, cx)
+        } else {
+            may_replace && self.replace_editor_text(&editor, rel_path, replacement, cx)
+        };
+        if replaced {
+            if settlement == Settlement::NeverVersioned {
+                self.show_toast(REPLACE_UNVERSIONED, window, cx);
+            }
+            self.follow_missed_change(&editor, window, cx);
         }
     }
 
@@ -552,28 +575,29 @@ impl WorkspaceView {
         &mut self,
         editor: &Entity<EditorView>,
         rel_path: String,
-        recorded: bool,
+        may_replace: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let on_disk = {
             let text = editor.read(cx).note().text();
             if text.close_state() == TabState::Conflicted {
-                return;
+                return false;
             }
             changed_on_disk(&text)
         };
         let Some(on_disk) = on_disk else {
-            return;
+            return false;
         };
         let is_clean = editor.read(cx).note().text().close_state() == TabState::Clean;
-        if recorded && is_clean {
-            self.replace_editor_text(editor, rel_path, Replacement::FollowDisk, cx);
+        if may_replace && is_clean {
+            self.replace_editor_text(editor, rel_path, Replacement::FollowDisk, cx)
         } else {
             editor.update(cx, |editor, cx| {
                 editor.cancel_autosave();
                 editor.state().trigger_external_conflict(on_disk.bytes);
                 cx.notify();
             });
+            false
         }
     }
 
@@ -583,11 +607,11 @@ impl WorkspaceView {
         rel_path: String,
         replacement: Replacement,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         editor.update(cx, |editor, cx| editor.replace_now(replacement, cx));
         let text = editor.read(cx).note().text();
         if text.close_state() != TabState::Clean {
-            return;
+            return false;
         }
         let stamp = text.edit_stamp();
         drop(text);
@@ -595,5 +619,6 @@ impl WorkspaceView {
             .from_outside
             .insert(rel_path.clone(), stamp);
         self.mark_path_dirty(rel_path, cx);
+        true
     }
 }

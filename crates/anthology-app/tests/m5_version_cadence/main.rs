@@ -1,189 +1,18 @@
-use std::cell::Cell;
+mod index;
+mod panel;
+mod quitting;
+mod replacing;
+mod support;
+
 use std::fs;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use anthology_app::vault::{DiskVault, VaultSource};
-use anthology_app::vault_versions::VaultVersions;
-use anthology_app::{
-    EditorState, EditorView, Replacement, WorkspaceView, allows_quit, bind_editor_keys, bind_quit,
-    bind_workspace_keys,
-};
+use anthology_app::{Replacement, WorkspaceView, allows_quit};
 use anthology_git::{Cause, SNAPSHOT_INTERVAL_MS};
-use anthology_vault::watcher::{Item, Kind, WatchBatch, WatchEvent};
-use anthology_vim::CommandName;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext};
 
-const START_MS: u64 = 4_000_000_000_000;
-const FIRST: &str = "# Note\n\nfirst\n";
-
-struct Vault {
-    dir: tempfile::TempDir,
-    repo: tempfile::TempDir,
-}
-
-impl Vault {
-    fn new() -> Self {
-        let dir = tempfile::tempdir().expect("vault");
-        fs::write(dir.path().join("note.md"), FIRST).expect("note");
-        fs::write(dir.path().join("other.md"), "other\n").expect("other");
-        let repo = tempfile::tempdir().expect("repo");
-        Self { dir, repo }
-    }
-
-    fn note(&self) -> PathBuf {
-        self.dir.path().join("note.md")
-    }
-
-    fn repo(&self) -> PathBuf {
-        self.repo.path().join("repo.git")
-    }
-
-    fn on_disk(&self) -> String {
-        fs::read_to_string(self.note()).expect("read note")
-    }
-}
-
-struct Open {
-    workspace: Entity<WorkspaceView>,
-    versions: Entity<VaultVersions>,
-    editor: Entity<EditorView>,
-    clock: Rc<Cell<u64>>,
-}
-
-fn open_window<'a>(
-    vault: &Vault,
-    cx: &'a mut TestAppContext,
-) -> (Entity<WorkspaceView>, &'a mut VisualTestContext) {
-    cx.update(|cx| {
-        bind_editor_keys(cx);
-        bind_workspace_keys(cx);
-        bind_quit(cx);
-    });
-    let source = DiskVault::open(vault.dir.path()).expect("open vault");
-    let state = EditorState::open_file(&vault.note()).expect("open note");
-    let repo = vault.repo();
-    let (workspace, cx) = cx.add_window_view(|window, cx| {
-        let source = Some(Box::new(source) as Box<dyn VaultSource>);
-        let mut view = WorkspaceView::new(source, Some(state), None, window, cx);
-        view.init_snapshots_in_memory(&repo, window, cx)
-            .expect("versions open");
-        view.focus_current(window, cx);
-        view
-    });
-    cx.run_until_parked();
-    (workspace, cx)
-}
-
-fn open<'a>(vault: &Vault, cx: &'a mut TestAppContext) -> (Open, &'a mut VisualTestContext) {
-    let (workspace, cx) = open_window(vault, cx);
-    let (versions, editor) = workspace.read_with(cx, |ws, _| {
-        (
-            ws.vault_versions().expect("versions").clone(),
-            ws.focused_editor().expect("editor").clone(),
-        )
-    });
-    let clock = Rc::new(Cell::new(START_MS));
-    let now = Rc::clone(&clock);
-    versions.update(cx, |versions, _| {
-        versions.restart_with_clock(Rc::new(move || now.get()));
-    });
-    let open = Open {
-        workspace,
-        versions,
-        editor,
-        clock,
-    };
-    (open, cx)
-}
-
-impl Open {
-    fn pass(&self, time: Duration, cx: &mut VisualTestContext) {
-        self.clock
-            .set(self.clock.get() + u64::try_from(time.as_millis()).expect("short"));
-        cx.background_executor.advance_clock(time);
-        cx.run_until_parked();
-    }
-
-    fn type_text(&self, text: &str, cx: &mut VisualTestContext) {
-        self.editor.update(cx, |editor, cx| {
-            let end = editor.note().text().text().len();
-            editor.state().set_caret(end);
-            editor.state().insert_text(text);
-            cx.notify();
-        });
-        cx.run_until_parked();
-    }
-
-    fn run(&self, command: &str, cx: &mut VisualTestContext) {
-        let name = CommandName::new(command).expect("command");
-        self.editor
-            .update(cx, |editor, cx| editor.execute_command(&name, cx));
-        cx.run_until_parked();
-    }
-
-    fn save_version(&self, cx: &mut VisualTestContext) {
-        self.workspace
-            .update_in(cx, |ws, window, cx| ws.save_version(window, cx));
-        cx.run_until_parked();
-    }
-
-    fn text(&self, cx: &mut VisualTestContext) -> String {
-        self.editor
-            .read_with(cx, |editor, _| editor.note().text().text())
-    }
-
-    fn history(&self, cx: &mut VisualTestContext) -> Vec<(String, bool)> {
-        self.versions.read_with(cx, |versions, _| {
-            let service = versions.service();
-            let rows = service
-                .db()
-                .list_file_versions("note.md")
-                .expect("list versions");
-            rows.iter()
-                .map(|row| {
-                    let text = service.read_version_utf8(&row.blob_oid).expect("blob");
-                    (text, row.restore_point)
-                })
-                .collect()
-        })
-    }
-
-    fn preview_oldest_and_restore(&self, cx: &mut VisualTestContext) -> bool {
-        self.workspace.update_in(cx, |ws, window, cx| {
-            ws.refresh_versions_panel(cx);
-            let oldest = ws.versions_panel().snapshots().last().cloned();
-            assert!(ws.open_version_preview(oldest.expect("a version"), window, cx));
-            ws.restore_previewed_version(window, cx)
-        })
-    }
-
-    fn toast(&self, cx: &mut VisualTestContext) -> String {
-        self.workspace.read_with(cx, |ws, _| {
-            ws.toast_message().unwrap_or_default().to_owned()
-        })
-    }
-
-    fn external_change(&self, vault: &Vault, text: &str, cx: &mut VisualTestContext) {
-        fs::write(vault.note(), text).expect("write outside");
-        self.workspace.update(cx, |ws, cx| {
-            ws.handle_watch_batch(
-                WatchBatch {
-                    events: vec![WatchEvent::Changed {
-                        now: Item::new(Path::new("note.md"), Kind::File),
-                    }],
-                    ..WatchBatch::default()
-                },
-                cx,
-            );
-        });
-    }
-}
-
-fn versions_of(history: &[(String, bool)]) -> Vec<&str> {
-    history.iter().map(|(text, _)| text.as_str()).collect()
-}
+use support::{FIRST, Vault, open, open_window, versions_of};
 
 #[gpui::test]
 fn non_stop_saves_give_one_version_per_five_minutes(cx: &mut TestAppContext) {
@@ -251,7 +80,11 @@ fn text_saved_during_a_snapshot_goes_into_the_next_version(cx: &mut TestAppConte
             .read_with(cx, |versions, _| versions.is_dirty())
     );
     open.versions.read_with(cx, |versions, _| {
-        let others = versions.service().db().list_file_versions("other.md");
+        let others = versions
+            .service()
+            .expect("free")
+            .db()
+            .list_file_versions("other.md");
         assert_eq!(others.expect("versions").len(), 1);
     });
 }
@@ -271,6 +104,7 @@ fn closing_during_a_snapshot_still_records_what_came_after_it(cx: &mut TestAppCo
         assert_eq!(
             versions
                 .service()
+                .expect("free")
                 .db()
                 .count_file_versions()
                 .expect("count"),

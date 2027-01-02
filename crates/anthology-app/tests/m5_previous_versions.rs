@@ -82,6 +82,14 @@ fn use_fake_clock(workspace: &Entity<WorkspaceView>, cx: &mut VisualTestContext)
     now
 }
 
+fn preview_selected(workspace: &Entity<WorkspaceView>, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    workspace.update_in(cx, |ws, window, cx| {
+        assert!(ws.preview_selected_version(window, cx));
+    });
+    cx.run_until_parked();
+}
+
 fn focused_text(workspace: &Entity<WorkspaceView>, cx: &mut VisualTestContext) -> String {
     let editor = workspace.read_with(cx, |ws, _| {
         ws.focused_editor().expect("focused editor").clone()
@@ -485,9 +493,8 @@ fn restore_takes_pre_snapshot_and_is_undoable_as_one_transaction(cx: &mut TestAp
 
     workspace.update_in(cx, |ws, window, cx| {
         ws.toggle_versions_panel(window, cx);
-        assert!(ws.preview_selected_version(window, cx));
     });
-    cx.run_until_parked();
+    preview_selected(&workspace, cx);
     assert_eq!(
         preview_text(&workspace, cx),
         "# Note\n\nVersion one line.\n"
@@ -559,9 +566,8 @@ fn preview_clears_on_split_right_pane_focus_switch_and_refused_window_close(
 
     workspace.update_in(cx, |ws, window, cx| {
         ws.toggle_versions_panel(window, cx);
-        assert!(ws.preview_selected_version(window, cx));
     });
-    cx.run_until_parked();
+    preview_selected(&workspace, cx);
     assert!(workspace.read_with(cx, |ws, _| ws.is_previewing_version()));
 
     let first_pane_editor = workspace.read_with(cx, |ws, _| {
@@ -584,9 +590,8 @@ fn preview_clears_on_split_right_pane_focus_switch_and_refused_window_close(
     workspace.update_in(cx, |ws, window, cx| {
         ws.open_note_path(&other_path, false, None, window, cx);
         ws.refresh_versions_panel(cx);
-        assert!(ws.preview_selected_version(window, cx));
     });
-    cx.run_until_parked();
+    preview_selected(&workspace, cx);
     assert!(workspace.read_with(cx, |ws, _| ws.is_previewing_version()));
 
     fs::write(&other_path, "# Other\n\nSecond pane switch edit.\n").expect("write other 2");
@@ -621,9 +626,8 @@ fn preview_clears_on_split_right_pane_focus_switch_and_refused_window_close(
             ed.state().insert_text("dirty ");
         });
         ws.refresh_versions_panel(cx);
-        assert!(ws.preview_selected_version(window, cx));
     });
-    cx.run_until_parked();
+    preview_selected(&workspace, cx);
     assert!(workspace.read_with(cx, |ws, _| ws.is_previewing_version()));
 
     assert!(!cx.simulate_close());
@@ -681,9 +685,8 @@ fn rollback_undo_redo_typing_save_and_split_sync_work_in_normal_and_vim_mode(
 
     workspace.update_in(cx, |ws, window, cx| {
         ws.toggle_versions_panel(window, cx);
-        assert!(ws.preview_selected_version(window, cx));
     });
-    cx.run_until_parked();
+    preview_selected(&workspace, cx);
 
     workspace.update_in(cx, |ws, window, cx| {
         assert!(ws.restore_previewed_version(window, cx));

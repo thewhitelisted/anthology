@@ -217,11 +217,17 @@ impl VersionsPanelState {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Listed {
+    pub(crate) snapshots: Vec<VersionListItem>,
+    pub(crate) git_commits: Vec<VersionListItem>,
+    pub(crate) large_files: Vec<SkippedFile>,
+}
+
 pub struct SnapshotService {
     engine: SnapshotEngine,
     db: VaultDb,
     stat_cache_path: Option<PathBuf>,
-    index_stale: bool,
     last_snapshot_at: Option<i64>,
     cached_branch_name: Option<String>,
     last_skipped_large: Vec<SkippedFile>,
@@ -249,7 +255,6 @@ impl SnapshotService {
             engine,
             db,
             stat_cache_path,
-            index_stale: false,
             last_snapshot_at,
             cached_branch_name,
             last_skipped_large: Vec::new(),
@@ -268,7 +273,6 @@ impl SnapshotService {
             engine,
             db,
             stat_cache_path: None,
-            index_stale: false,
             last_snapshot_at,
             cached_branch_name,
             last_skipped_large: Vec::new(),
@@ -375,8 +379,10 @@ impl SnapshotService {
     }
 
     fn record_outcome(&mut self, outcome: &SnapshotOutcome, now_ns: i128) {
-        self.index_stale |= outcome.index_error.is_some();
-        if outcome.commit_oid.is_some() {
+        if let Some(commit) = outcome.commit_oid.as_deref() {
+            if outcome.index_error.is_none() {
+                self.extend_index_to(commit);
+            }
             self.last_snapshot_at =
                 Some(i64::try_from(now_ns.div_euclid(1_000_000_000)).unwrap_or(0));
         }
@@ -396,23 +402,63 @@ impl SnapshotService {
     }
 
     pub fn rebuild_versions_cache(&mut self) -> Result<usize, GitError> {
+        let tip = self.tip()?;
         let mut sink = VaultDbVersionSink::new(&mut self.db);
         let count = rebuild_versions_from_ref(self.engine.snapshot_repo(), &mut sink)?;
-        self.index_stale = false;
+        if let Some(tip) = tip {
+            self.db
+                .set_indexed_version_tip(&tip)
+                .map_err(|err| GitError::VersionSink(err.to_string()))?;
+        }
         self.last_snapshot_at = Self::read_tip_timestamp(&self.engine);
         self.refresh_branch_name();
         Ok(count)
     }
 
     pub fn ensure_versions_indexed(&mut self) -> Result<bool, GitError> {
-        let cached = self.db.count_file_versions().unwrap_or(0);
-        if (cached == 0 || self.index_stale)
-            && self.engine.snapshot_repo().snapshot_tip()?.is_some()
-        {
-            self.rebuild_versions_cache()?;
-            return Ok(true);
+        let indexed = self.db.indexed_version_tip().ok().flatten();
+        if indexed == self.tip()? {
+            return Ok(false);
         }
-        Ok(false)
+        self.rebuild_versions_cache()?;
+        Ok(true)
+    }
+
+    fn tip(&self) -> Result<Option<String>, GitError> {
+        let tip = self.engine.snapshot_repo().snapshot_tip()?;
+        Ok(tip.map(|oid| oid.to_string()))
+    }
+
+    fn extend_index_to(&mut self, commit_oid: &str) {
+        let Ok(indexed) = self.db.indexed_version_tip() else {
+            return;
+        };
+        if self
+            .parent_of(commit_oid)
+            .is_ok_and(|parent| parent == indexed)
+            && let Err(error) = self.db.set_indexed_version_tip(commit_oid)
+        {
+            eprintln!("anthology: the version list will be rebuilt: {error}");
+        }
+    }
+
+    fn parent_of(&self, commit_oid: &str) -> Result<Option<String>, GitError> {
+        let repo = self.engine.snapshot_repo().repo();
+        let commit = repo.find_commit_by_prefix(commit_oid)?;
+        Ok(commit.parent_id(0).ok().map(|oid| oid.to_string()))
+    }
+
+    pub(crate) fn list(&mut self, rel_path: &str) -> Listed {
+        let loaded = self.load_versions_for_path(rel_path, DEFAULT_HEAD_HISTORY_LIMIT);
+        let (snapshots, git_commits) = loaded.unwrap_or_else(|error| {
+            eprintln!("anthology: versions not listed: {error}");
+            (Vec::new(), Vec::new())
+        });
+        Listed {
+            snapshots,
+            git_commits,
+            large_files: self.last_skipped_large.clone(),
+        }
     }
 
     pub fn load_versions_for_path(

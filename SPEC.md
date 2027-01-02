@@ -126,7 +126,7 @@ After MVP (still v1):
   * The state is kept per vault and shared by its windows. The time of the last version is read from the snapshot history at launch.
   * An attempt that fails or takes longer than 10 s leaves its notes dirty for the next attempt.
   * The decision logic is modelled in Lean, and the Rust is differential-tested against the model.
-* **Quit timeout:** On quit, flush dirty open notes to disk before starting the quit snapshot and enforce a 2 s timeout on the quit snapshot; update the ref atomically only after tree/blobs finish, and on timeout or cancellation leave the previous snapshot intact and clean up any temporary staging or lock files so the next launch never hits a stale lock.
+* **Quit timeout:** On quit, flush dirty open notes to disk before starting the quit snapshot and enforce a 2 s timeout on the quit snapshot; update the ref atomically only after tree/blobs finish. All windows share the 2 s: first the notes of every window are saved, then their versions are made, then the sessions are saved. On timeout or cancellation leave the previous snapshot intact and clean up any temporary staging or lock files so the next launch never hits a stale lock.
 * **Identity:** repo/global `user.name`/`user.email`; if unset, `Anthology <anthology@localhost>` for Anthology's commits only.
 * **No history rewriting** in MVP (no squashing, no gc of snapshots).
 * **Remotes:** default `git push` does not send `refs/anthology/*`; `git push --mirror` would. Documented, not prevented.
@@ -137,13 +137,13 @@ After MVP (still v1):
 ### Previous versions (MVP history UI)
 
 * **Data source:** a SQLite table `file_versions(path, commit_oid, blob_oid, timestamp, restore_point)`, written whenever a snapshot changes a file's blob. The panel is a single query, not a history walk.
-  * The table is a **derived cache**: if the DB is wiped or the schema bumps, it's rebuilt on a background worker by walking `refs/anthology/snapshots`, never on the launch path. If the user opens the panel before it finishes, it shows "Indexing history…".
+  * The table is a **derived cache**: if the DB is wiped or the schema bumps, it's rebuilt on a background worker by walking `refs/anthology/snapshots`, never on the launch path. The table stores the snapshot it is complete up to; when that is not the tip of the ref (after a schema bump, a failed write or a kill between commit and write), it is rebuilt before it is shown. The panel never makes the app wait: it loads in the background, and shows "Indexing history…" when that takes longer than a moment.
   * Only commits where this file's blob OID changed are listed, plus the versions recorded before a restore of this file. No rename-following in MVP.
 * **Git commits fallback:** for pre-existing repos, the panel also shows a separate **"Git commits"** section (below **"Auto-snapshots"**): the last 50 `HEAD` commits that touched the file, walked lazily on first open and cached. The two sections are not merged or deduplicated.
 * **Badge:** each entry shows `+N / -M` lines **relative to the previous version of that file** (what changed at that point), computed lazily for visible rows only.
 * **Preview before restore:** clicking an entry opens a read-only preview of that version with a **Restore this version** button. No blind restores.
 * **Safe restore:** before restoring, always record a version of the current state, marked as a restore point, even if nothing changed since the last version. Typing is blocked while it is recorded. If it can't be recorded, nothing is restored and a message says so. Then apply the restored text through the normal editor buffer as one edit transaction, so `Cmd-Z` reverts it.
-* **Replacing text from disk:** "Take theirs" and reloading a note record the editor's text as a version first. If that fails, the editor keeps its text and a message says so. Repeated changes from outside to a note that was not edited here in between record only the first time.
+* **Replacing text from disk:** "Take theirs" and reloading a note record the editor's text as a version first. If that fails, the editor keeps its text and a message says so. A note that can never have a version (Git ignores it, it is inside `.git`, or it is over the size cap) is replaced anyway; a message says that no version was kept and that undo brings the text back. Repeated changes from outside to a note that was not edited here in between record only the first time.
 
 ### Math
 

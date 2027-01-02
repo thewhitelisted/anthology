@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use anthology_git::{AttemptOutcome, Cadence, CadenceEvent, Cause, Decision, Purpose};
+use anthology_git::{
+    AttemptOutcome, Cadence, CadenceEvent, Cause, Decision, Purpose, SkipReason, SkippedFile,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId(u64);
@@ -13,6 +15,7 @@ pub struct AttemptToken(u64);
 pub enum Settlement {
     Recorded,
     Unchanged,
+    NeverVersioned,
     Failed,
 }
 
@@ -32,10 +35,35 @@ pub struct Step {
 }
 
 #[derive(Debug)]
+struct Asked {
+    request: RequestId,
+    text_of: Option<String>,
+}
+
+impl Asked {
+    fn settle(self, settlement: Settlement, skipped: &[SkippedFile]) -> (RequestId, Settlement) {
+        let skip = self
+            .text_of
+            .and_then(|path| skipped.iter().find(|file| file.path == path));
+        let settlement = match skip.map(|file| file.reason) {
+            _ if settlement == Settlement::Failed => Settlement::Failed,
+            None => settlement,
+            Some(SkipReason::Ignored | SkipReason::ExceedsSizeLimit | SkipReason::GitMetadata) => {
+                Settlement::NeverVersioned
+            }
+            Some(SkipReason::OnlineOnly | SkipReason::Symlink | SkipReason::Directory) => {
+                Settlement::Failed
+            }
+        };
+        (self.request, settlement)
+    }
+}
+
+#[derive(Debug)]
 struct Flight {
     token: AttemptToken,
     dirty: BTreeSet<String>,
-    covers: Vec<RequestId>,
+    covers: Vec<Asked>,
 }
 
 #[derive(Debug)]
@@ -51,7 +79,7 @@ pub struct VersionQueue {
     texts: BTreeMap<String, Arc<[u8]>>,
     edited_since_text: BTreeSet<String>,
     restore: Option<PendingRestore>,
-    waiting: Vec<RequestId>,
+    waiting: Vec<Asked>,
     flight: Option<Flight>,
     next_id: u64,
 }
@@ -105,11 +133,10 @@ impl VersionQueue {
     }
 
     pub fn manual(&mut self, now_ms: u64) -> (RequestId, Step) {
-        let request = self.request();
-        self.waiting.push(request);
+        let request = self.ask(None);
         let mut step = self.trigger(Cause::Manual, now_ms);
         if self.flight.is_none() {
-            self.settle_waiting(Settlement::Unchanged, &mut step);
+            self.settle_waiting(Settlement::Unchanged, &[], &mut step);
         }
         (request, step)
     }
@@ -121,8 +148,7 @@ impl VersionQueue {
         now_ms: u64,
     ) -> (RequestId, Step) {
         let path = path.into();
-        let request = self.request();
-        self.waiting.push(request);
+        let request = self.ask(Some(path.clone()));
         self.texts.remove(&path);
         self.edit(path.clone(), now_ms);
         self.texts.insert(path, text);
@@ -149,6 +175,7 @@ impl VersionQueue {
         &mut self,
         token: AttemptToken,
         outcome: AttemptOutcome,
+        skipped: &[SkippedFile],
         now_ms: u64,
     ) -> Option<Step> {
         let flight = self.flight.take_if(|flight| flight.token == token)?;
@@ -166,10 +193,10 @@ impl VersionQueue {
         step.settled = flight
             .covers
             .into_iter()
-            .map(|request| (request, settlement))
+            .map(|asked| asked.settle(settlement, skipped))
             .collect();
         if self.flight.is_none() {
-            self.settle_waiting(settlement, &mut step);
+            self.settle_waiting(settlement, skipped, &mut step);
         }
         Some(step)
     }
@@ -178,15 +205,24 @@ impl VersionQueue {
         RequestId(self.fresh_id())
     }
 
+    fn ask(&mut self, text_of: Option<String>) -> RequestId {
+        let request = self.request();
+        self.waiting.push(Asked { request, text_of });
+        request
+    }
+
     fn fresh_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
     }
 
-    fn settle_waiting(&mut self, settlement: Settlement, step: &mut Step) {
+    fn settle_waiting(&mut self, settlement: Settlement, skipped: &[SkippedFile], step: &mut Step) {
         let waiting = std::mem::take(&mut self.waiting);
-        step.settled
-            .extend(waiting.into_iter().map(|request| (request, settlement)));
+        step.settled.extend(
+            waiting
+                .into_iter()
+                .map(|asked| asked.settle(settlement, skipped)),
+        );
     }
 
     fn begin(&mut self, decision: Decision, now_ms: u64) -> Step {
@@ -203,7 +239,10 @@ impl VersionQueue {
             None
         };
         let restore = restore.map(|pending| {
-            covers.push(pending.request);
+            covers.push(Asked {
+                request: pending.request,
+                text_of: None,
+            });
             paths.insert(pending.path.clone());
             pending.path
         });
@@ -265,7 +304,7 @@ mod tests {
         queue.edit("b.md", 3);
         assert_eq!(queue.trigger(Cause::Quit, 4).begun, None);
         let step = queue
-            .finish(first.token, AttemptOutcome::TreeChanged, 5)
+            .finish(first.token, AttemptOutcome::TreeChanged, &[], 5)
             .expect("current");
         assert_eq!(begun(step).paths, ["b.md"]);
     }
@@ -277,7 +316,7 @@ mod tests {
         let first = begun(queue.trigger(Cause::Manual, 2));
         queue.edit("b.md", 3);
         let step = queue
-            .finish(first.token, AttemptOutcome::Failed, 4)
+            .finish(first.token, AttemptOutcome::Failed, &[], 4)
             .expect("current");
         assert_eq!(step.begun, None);
         assert_eq!(begun(queue.trigger(Cause::Quit, 5)).paths, ["a.md", "b.md"]);
@@ -288,10 +327,10 @@ mod tests {
         let mut queue = queue();
         queue.edit("a.md", 1);
         let first = begun(queue.trigger(Cause::Quit, 2));
-        queue.finish(first.token, AttemptOutcome::Failed, 3);
+        queue.finish(first.token, AttemptOutcome::Failed, &[], 3);
         let second = begun(queue.trigger(Cause::Quit, 4));
         assert_eq!(
-            queue.finish(first.token, AttemptOutcome::TreeChanged, 5),
+            queue.finish(first.token, AttemptOutcome::TreeChanged, &[], 5),
             None
         );
         assert_eq!(queue.in_flight(), Some(second.token));
@@ -306,14 +345,14 @@ mod tests {
         assert_eq!(step, Step::default());
         assert!(queue.restore("c.md", 3).is_none());
         let step = queue
-            .finish(first.token, AttemptOutcome::Failed, 4)
+            .finish(first.token, AttemptOutcome::Failed, &[], 4)
             .expect("current");
         assert!(step.settled.is_empty());
         let attempt = begun(step);
         assert_eq!(attempt.restore.as_deref(), Some("b.md"));
         assert_eq!(attempt.paths, ["a.md", "b.md"]);
         let step = queue
-            .finish(attempt.token, AttemptOutcome::TreeSame, 5)
+            .finish(attempt.token, AttemptOutcome::TreeSame, &[], 5)
             .expect("current");
         assert_eq!(step.settled, [(request, Settlement::Unchanged)]);
     }
@@ -323,7 +362,7 @@ mod tests {
         let mut queue = queue();
         let (request, step) = queue.restore("a.md", 1).expect("first restore");
         let step = queue
-            .finish(begun(step).token, AttemptOutcome::Failed, 2)
+            .finish(begun(step).token, AttemptOutcome::Failed, &[], 2)
             .expect("current");
         assert_eq!(step.settled, [(request, Settlement::Failed)]);
         assert!(!queue.is_dirty());
@@ -338,7 +377,7 @@ mod tests {
         let (request, step) = queue.replace("a.md", text("mine"), 3);
         assert_eq!(step, Step::default());
         let step = queue
-            .finish(first.token, AttemptOutcome::TreeChanged, 4)
+            .finish(first.token, AttemptOutcome::TreeChanged, &[], 4)
             .expect("current");
         assert!(step.settled.is_empty());
         let attempt = begun(step);
@@ -347,9 +386,41 @@ mod tests {
             BTreeMap::from([("a.md".into(), text("mine"))])
         );
         let step = queue
-            .finish(attempt.token, AttemptOutcome::TreeChanged, 5)
+            .finish(attempt.token, AttemptOutcome::TreeChanged, &[], 5)
             .expect("current");
         assert_eq!(step.settled, [(request, Settlement::Recorded)]);
+    }
+
+    #[test]
+    fn a_skipped_text_is_never_called_recorded() {
+        let of = |path: &str, reason| SkippedFile {
+            path: path.to_owned(),
+            size: None,
+            reason,
+        };
+        for (reason, expected) in [
+            (SkipReason::Ignored, Settlement::NeverVersioned),
+            (SkipReason::ExceedsSizeLimit, Settlement::NeverVersioned),
+            (SkipReason::GitMetadata, Settlement::NeverVersioned),
+            (SkipReason::Symlink, Settlement::Failed),
+            (SkipReason::OnlineOnly, Settlement::Failed),
+            (SkipReason::Directory, Settlement::Failed),
+        ] {
+            for (outcome, skipped, expected) in [
+                (AttemptOutcome::TreeChanged, "a.md", expected),
+                (AttemptOutcome::TreeSame, "a.md", expected),
+                (AttemptOutcome::Failed, "a.md", Settlement::Failed),
+                (AttemptOutcome::TreeChanged, "b.md", Settlement::Recorded),
+            ] {
+                let mut queue = queue();
+                let (request, step) = queue.replace("a.md", text("mine"), 1);
+                let token = begun(step).token;
+                let step = queue
+                    .finish(token, outcome, &[of(skipped, reason)], 2)
+                    .expect("current");
+                assert_eq!(step.settled, [(request, expected)], "{reason:?}");
+            }
+        }
     }
 
     #[test]
@@ -360,7 +431,7 @@ mod tests {
         queue.replace("a.md", text("mine"), 3);
         queue.edit("a.md", 4);
         let step = queue
-            .finish(first.token, AttemptOutcome::TreeChanged, 5)
+            .finish(first.token, AttemptOutcome::TreeChanged, &[], 5)
             .expect("current");
         assert_eq!(begun(step).paths, ["a.md"]);
         assert!(queue.is_dirty());
@@ -376,7 +447,7 @@ mod tests {
         let (request, step) = queue.manual(4);
         assert!(step.settled.is_empty());
         let step = queue
-            .finish(attempt.token, AttemptOutcome::TreeChanged, 5)
+            .finish(attempt.token, AttemptOutcome::TreeChanged, &[], 5)
             .expect("current");
         assert_eq!(step.settled, [(request, Settlement::Recorded)]);
     }
@@ -388,12 +459,12 @@ mod tests {
         let first = begun(queue.trigger(Cause::Quit, 3));
         let (request, _) = queue.manual(4);
         let step = queue
-            .finish(first.token, AttemptOutcome::Failed, 5)
+            .finish(first.token, AttemptOutcome::Failed, &[], 5)
             .expect("current");
         assert!(step.settled.is_empty());
         let retry = begun(step);
         let step = queue
-            .finish(retry.token, AttemptOutcome::Failed, 6)
+            .finish(retry.token, AttemptOutcome::Failed, &[], 6)
             .expect("current");
         assert_eq!(step.begun, None);
         assert_eq!(step.settled, [(request, Settlement::Failed)]);

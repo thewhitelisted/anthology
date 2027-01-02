@@ -17,8 +17,8 @@ use gpui::{
     Animation, AnimationExt, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, Font,
     FontFeatures, FontWeight, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton,
     MouseMoveEvent, MouseUpEvent, OsAction, ScrollHandle, ScrollWheelEvent, SharedString,
-    Subscription, Task, Window, WindowControlArea, actions, div, ease_out_quint, font, prelude::*,
-    px,
+    Subscription, Task, Window, WindowControlArea, WindowHandle, actions, div, ease_out_quint,
+    font, prelude::*, px,
 };
 use jiff::civil::Date;
 
@@ -310,37 +310,57 @@ pub fn bind_quit(cx: &mut App) {
 
 pub fn prepare_app_quit(cx: &mut App) -> bool {
     version_flow::continue_quit(cx);
-    let active = cx.active_window();
-    let mut windows = cx.windows();
-    windows.sort_by_key(|window| Some(*window) != active);
-    let mut all_clean = true;
-    for window in windows {
-        let Some(workspace) = window.downcast::<WorkspaceView>() else {
-            continue;
-        };
-        if let Ok(clean) =
-            workspace.update(cx, |view, window, cx| view.prepare_for_app_quit(window, cx))
-            && !clean
-        {
-            all_clean = false;
-        }
+    let windows = workspaces_active_first(cx);
+    for window in &windows {
+        let _ = window.update(cx, |view, _, cx| view.save_files_before_quit(cx));
     }
+    let mut all_clean = true;
+    for window in &windows {
+        let may_close = window.update(cx, |view, window, cx| {
+            let may_close = view.may_close_window(window, cx);
+            if !may_close {
+                window.activate_window();
+            }
+            may_close
+        });
+        all_clean &= may_close.unwrap_or(true);
+    }
+    finish_windows_before_quit(&windows, cx);
     version_flow::end_quit(cx);
     all_clean
 }
 
-pub fn allows_quit(cx: &mut App) -> bool {
-    version_flow::begin_quit(cx);
+fn workspaces_active_first(cx: &App) -> Vec<WindowHandle<WorkspaceView>> {
     let active = cx.active_window();
     let mut windows = cx.windows();
     windows.sort_by_key(|window| Some(*window) != active);
+    windows
+        .into_iter()
+        .filter_map(|window| window.downcast::<WorkspaceView>())
+        .collect()
+}
+
+fn finish_windows_before_quit(windows: &[WindowHandle<WorkspaceView>], cx: &mut App) {
     for window in windows {
-        let Some(workspace) = window.downcast::<WorkspaceView>() else {
-            continue;
-        };
-        let allowed = workspace
+        let _ = window.update(cx, |view, _, cx| view.trigger_version(Cause::Quit, cx));
+    }
+    for window in windows {
+        let _ = window.update(cx, |view, _, cx| {
+            view.finish_versions_before(Cause::Quit, cx)
+        });
+    }
+    for window in windows {
+        let _ = window.update(cx, |view, _, cx| view.save_session_sync(cx));
+    }
+}
+
+pub fn allows_quit(cx: &mut App) -> bool {
+    version_flow::begin_quit(cx);
+    let windows = workspaces_active_first(cx);
+    for window in &windows {
+        let allowed = window
             .update(cx, |view, window, cx| {
-                let allowed = view.allows_window_close(window, cx);
+                let allowed = view.may_close_window(window, cx);
                 if !allowed {
                     window.activate_window();
                 }
@@ -352,6 +372,7 @@ pub fn allows_quit(cx: &mut App) -> bool {
             return false;
         }
     }
+    finish_windows_before_quit(&windows, cx);
     true
 }
 
@@ -2094,7 +2115,7 @@ impl WorkspaceView {
             .map(|rel| rel.to_string_lossy().replace('\\', "/"))
     }
 
-    fn focused_rel_path(&self, cx: &App) -> Option<String> {
+    pub(crate) fn focused_rel_path(&self, cx: &App) -> Option<String> {
         let vault_root = self.vault.as_ref()?.root();
         let editor = self.workspace.focused_tab()?.editor.read(cx);
         let text = editor.note().text();
@@ -2293,10 +2314,8 @@ impl WorkspaceView {
         vault_relative_path(vault_root, file_path)
     }
 
-    pub fn refresh_versions_panel(&mut self, cx: &App) {
-        let rel_path = self.focused_rel_path(cx);
-        self.versions
-            .refresh(rel_path, self.version_service(cx).as_ref());
+    pub fn refresh_versions_panel(&mut self, cx: &mut Context<Self>) {
+        VersionsPanel::refresh(self, cx);
     }
 
     pub(crate) fn refresh_backlinks_for_active(&mut self, cx: &mut Context<Self>) {
@@ -2735,12 +2754,19 @@ impl WorkspaceView {
     }
 
     pub fn allows_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let may_close = self.may_close_window(window, cx);
+        if may_close {
+            self.finish_versions_before(Cause::WindowClose, cx);
+            self.save_session_sync(cx);
+        }
+        may_close
+    }
+
+    fn may_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let closing = self.workspace.closing_window(|tab| tab.state(cx));
         let (Closing::KeepUnsaved { pane, index } | Closing::KeepConflicted { pane, index }) =
             closing
         else {
-            self.finish_versions_before(Cause::WindowClose, cx);
-            self.save_session_sync(cx);
             return true;
         };
         self.versions.clear_preview();
@@ -2750,7 +2776,7 @@ impl WorkspaceView {
         false
     }
 
-    pub fn prepare_for_app_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn save_files_before_quit(&self, cx: &mut Context<Self>) {
         for editor in self.open_editors() {
             let state = editor.read(cx).note().text().close_state();
             let has_file = editor.read(cx).note().text().file_path().is_some();
@@ -2765,13 +2791,6 @@ impl WorkspaceView {
                 }
             }
         }
-        let allowed = self.allows_window_close(window, cx);
-        if !allowed {
-            window.activate_window();
-            self.finish_versions_before(Cause::Quit, cx);
-            self.save_session_sync(cx);
-        }
-        allowed
     }
 
     pub fn focus_current(&self, window: &mut Window, cx: &mut App) {

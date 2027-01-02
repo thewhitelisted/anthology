@@ -3,7 +3,7 @@ use std::sync::{Arc, Condvar, LockResult, Mutex, MutexGuard, PoisonError, TryLoc
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anthology_git::{AttemptOutcome, CommitGate, GitError};
+use anthology_git::{AttemptOutcome, CommitGate, SkippedFile};
 
 use crate::version_queue::{Attempt, AttemptToken};
 use crate::versions::{SnapshotService, format_relative_snapshot_age};
@@ -34,6 +34,7 @@ impl Status {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
     pub outcome: AttemptOutcome,
+    pub skipped: Vec<SkippedFile>,
     pub status: Option<Status>,
     pub error: Option<String>,
 }
@@ -42,6 +43,7 @@ impl Report {
     pub fn failed(error: impl Into<String>) -> Self {
         Self {
             outcome: AttemptOutcome::Failed,
+            skipped: Vec::new(),
             status: None,
             error: Some(error.into()),
         }
@@ -107,6 +109,10 @@ impl Job {
         report.clone()
     }
 
+    pub fn cancel_unstarted(&self) -> bool {
+        recover(self.work.lock()).take().is_some()
+    }
+
     pub fn give_up(&self) -> bool {
         self.gate.abandon()
     }
@@ -129,39 +135,48 @@ fn record(
     });
     match result {
         Ok(outcome) => {
-            let outcome = match (outcome.commit_oid, &attempt.restore) {
-                (Some(_), _) => AttemptOutcome::TreeChanged,
-                (None, None) => AttemptOutcome::TreeSame,
-                (None, Some(_)) => AttemptOutcome::Failed,
-            };
+            let made_commit = outcome.commit_oid.is_some();
             Report {
-                outcome,
+                outcome: attempt_outcome(made_commit, attempt.restore.is_some()),
+                skipped: outcome.skipped,
                 status,
                 error: None,
             }
         }
         Err(error) => Report {
             outcome: AttemptOutcome::Failed,
+            skipped: Vec::new(),
             status,
-            error: Some(describe(&error)),
+            error: Some(error.to_string()),
         },
     }
 }
 
-fn describe(error: &GitError) -> String {
-    error.to_string()
+fn attempt_outcome(made_commit: bool, is_restore_point: bool) -> AttemptOutcome {
+    match (made_commit, is_restore_point) {
+        (true, _) => AttemptOutcome::TreeChanged,
+        (false, false) => AttemptOutcome::TreeSame,
+        (false, true) => AttemptOutcome::Failed,
+    }
 }
 
-fn lock_until<T>(mutex: &Mutex<T>, deadline: Instant) -> Option<MutexGuard<'_, T>> {
+pub fn lock_if_free<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match mutex.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
+pub fn lock_until<T>(mutex: &Mutex<T>, deadline: Instant) -> Option<MutexGuard<'_, T>> {
     loop {
-        match mutex.try_lock() {
-            Ok(guard) => return Some(guard),
-            Err(TryLockError::Poisoned(poisoned)) => return Some(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                thread::sleep(LOCK_RETRY);
-            }
-            Err(TryLockError::WouldBlock) => return None,
+        if let Some(guard) = lock_if_free(mutex) {
+            return Some(guard);
         }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        thread::sleep(LOCK_RETRY);
     }
 }
 
@@ -246,6 +261,26 @@ mod tests {
         job.run(soon());
         job.run(soon());
         assert_eq!(runs.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn a_job_is_cancelled_only_before_it_starts() {
+        let job = Job::new(token(), Box::new(|_, _| Report::failed("unused")));
+        assert!(job.cancel_unstarted());
+        job.run(soon());
+        assert_eq!(job.report(), None);
+        let job = Job::new(token(), Box::new(|_, _| Report::failed("unused")));
+        job.run(soon());
+        assert!(!job.cancel_unstarted());
+    }
+
+    #[test]
+    fn a_restore_point_without_a_commit_has_failed() {
+        assert_eq!(attempt_outcome(false, true), AttemptOutcome::Failed);
+        assert_eq!(attempt_outcome(false, false), AttemptOutcome::TreeSame);
+        for restore in [false, true] {
+            assert_eq!(attempt_outcome(true, restore), AttemptOutcome::TreeChanged);
+        }
     }
 
     #[test]

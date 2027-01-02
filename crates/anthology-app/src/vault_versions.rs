@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,7 @@ use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task, WeakEnt
 
 use crate::clock::local_now;
 use crate::version_queue::{Attempt, AttemptToken, RequestId, Settlement, Step, VersionQueue};
-use crate::version_worker::{Job, Report, Status};
+use crate::version_worker::{Job, Report, Status, lock_if_free};
 use crate::versions::{IDLE_SNAPSHOT_DELAY, SnapshotService};
 
 pub const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -19,6 +20,15 @@ const COMMIT_GRACE: Duration = Duration::from_millis(500);
 const LONGEST_SLEEP: Duration = Duration::from_secs(30);
 
 pub type Clock = Rc<dyn Fn() -> u64>;
+
+type StartThread = fn(Arc<Job>, Instant) -> io::Result<()>;
+
+fn start_thread(job: Arc<Job>, deadline: Instant) -> io::Result<()> {
+    thread::Builder::new()
+        .name("last-version".to_owned())
+        .spawn(move || job.run(deadline))
+        .map(drop)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VersionsEvent {
@@ -41,6 +51,7 @@ pub struct VaultVersions {
     status: Status,
     idle_delay: Duration,
     attempt_timeout: Duration,
+    start_thread: StartThread,
     running: Option<Arc<Job>>,
     run_task: Option<Task<()>>,
     watch_task: Option<Task<()>>,
@@ -100,6 +111,7 @@ impl VaultVersions {
             status,
             idle_delay: IDLE_SNAPSHOT_DELAY,
             attempt_timeout: ATTEMPT_TIMEOUT,
+            start_thread,
             running: None,
             run_task: None,
             watch_task: None,
@@ -108,8 +120,8 @@ impl VaultVersions {
         }
     }
 
-    pub fn service(&self) -> MutexGuard<'_, SnapshotService> {
-        self.service.lock().unwrap_or_else(PoisonError::into_inner)
+    pub fn service(&self) -> Option<MutexGuard<'_, SnapshotService>> {
+        lock_if_free(&self.service)
     }
 
     pub fn shared_service(&self) -> Arc<Mutex<SnapshotService>> {
@@ -121,7 +133,7 @@ impl VaultVersions {
     }
 
     pub fn refresh_branch(&mut self) {
-        if let Ok(mut service) = self.service.try_lock() {
+        if let Some(mut service) = lock_if_free(&self.service) {
             service.refresh_branch_name();
             self.status.branch = service.current_branch_name();
         }
@@ -203,18 +215,18 @@ impl VaultVersions {
     ) -> bool {
         self.trigger(cause, cx);
         while let Some(job) = self.running.clone() {
-            let worker = Arc::clone(&job);
-            let spawned = thread::Builder::new()
-                .name("last-version".to_owned())
-                .spawn(move || worker.run(deadline));
-            if spawned.is_err() {
-                job.run(deadline);
+            if let Err(error) = (self.start_thread)(Arc::clone(&job), deadline)
+                && job.cancel_unstarted()
+            {
+                let report = Report::failed(format!("no thread could be started: {error}"));
+                self.collect(job.token(), report, cx);
+                continue;
             }
             let report = job.wait_until(deadline).or_else(|| {
                 if job.give_up() {
                     Some(Report::failed("the snapshot took too long"))
                 } else {
-                    job.wait_until(Instant::now() + COMMIT_GRACE)
+                    job.wait_until(deadline + COMMIT_GRACE)
                 }
             });
             let Some(report) = report else {
@@ -269,7 +281,10 @@ impl VaultVersions {
     }
 
     fn collect(&mut self, token: AttemptToken, report: Report, cx: &mut Context<Self>) {
-        let Some(step) = self.queue.finish(token, report.outcome, (self.clock)()) else {
+        let Some(step) = self
+            .queue
+            .finish(token, report.outcome, &report.skipped, (self.clock)())
+        else {
             return;
         };
         self.running = None;
@@ -296,5 +311,82 @@ impl VaultVersions {
                 });
             })
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    struct Vault {
+        _dir: tempfile::TempDir,
+        versions: Entity<VaultVersions>,
+    }
+
+    fn vault(cx: &mut TestAppContext) -> Vault {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("vault");
+        std::fs::create_dir(&root).expect("vault");
+        std::fs::write(root.join("note.md"), "text").expect("note");
+        let versions = cx.update(|cx| {
+            let repo = dir.path().join("repo.git");
+            VaultVersions::open(
+                &root,
+                || SnapshotService::open_in_memory_db(&root, &repo),
+                cx,
+            )
+            .expect("open versions")
+        });
+        Vault {
+            _dir: dir,
+            versions,
+        }
+    }
+
+    fn versions_made(vault: &Vault, cx: &TestAppContext) -> usize {
+        vault.versions.read_with(cx, |versions, _| {
+            let service = versions.service().expect("free");
+            service.db().count_file_versions().expect("count")
+        })
+    }
+
+    #[gpui::test]
+    fn an_attempt_that_never_answers_is_given_up_and_keeps_its_notes(cx: &mut TestAppContext) {
+        let vault = vault(cx);
+        vault.versions.update(cx, |versions, cx| {
+            versions.edit("note.md", cx);
+            versions.save_now(cx);
+            versions.run_task = None;
+        });
+        cx.executor().advance_clock(ATTEMPT_TIMEOUT);
+        cx.run_until_parked();
+        vault.versions.read_with(cx, |versions, _| {
+            assert!(versions.is_recording());
+        });
+        cx.executor().advance_clock(WATCH_GRACE);
+        cx.run_until_parked();
+        vault.versions.update(cx, |versions, cx| {
+            assert!(!versions.is_recording());
+            assert!(versions.is_dirty());
+            versions.save_now(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(versions_made(&vault, cx), 1);
+    }
+
+    #[gpui::test]
+    fn without_a_thread_the_last_version_is_given_up_and_not_made_here(cx: &mut TestAppContext) {
+        let vault = vault(cx);
+        vault.versions.update(cx, |versions, cx| {
+            versions.start_thread = |_, _| Err(io::Error::other("no threads"));
+            versions.edit("note.md", cx);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            assert!(!versions.finish_before(Cause::Quit, deadline, cx));
+            assert!(Instant::now() < deadline);
+            assert!(versions.is_dirty());
+            assert!(!versions.is_recording());
+        });
+        assert_eq!(versions_made(&vault, cx), 0);
     }
 }
