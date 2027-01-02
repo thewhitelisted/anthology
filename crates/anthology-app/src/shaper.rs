@@ -11,6 +11,7 @@ use anthology_parse::TaskState;
 use gpui::{Hsla, Pixels, ShapedLine, SharedString, TextRun, UnderlineStyle, WindowTextSystem, px};
 use jiff::civil::Date;
 
+use crate::cluster_stops::cluster_stops;
 use crate::code_highlight::highlight_code_spans;
 use crate::images::{
     IMAGE_LOADING_HEIGHT, IMAGE_MARGIN_Y, IMAGE_MAX_HEIGHT, IMAGE_PLACEHOLDER_HEIGHT, ImageCache,
@@ -665,20 +666,12 @@ impl TextShaper for GpuiTextShaper {
         }
 
         let shaped = self.shape_styled_text(text, style);
-        let mut xs = Vec::with_capacity(grapheme_offsets.len());
-        let mut cur = 0.0_f32;
-        for &offset in grapheme_offsets {
-            let clamped = offset.min(text.len());
-            let raw = f32::from(shaped.x_for_index(clamped));
-            let next = if raw.is_finite() && raw >= cur {
-                raw
-            } else {
-                cur
-            };
-            cur = next;
-            xs.push(cur);
-        }
-        xs
+        let glyphs = shaped.runs.iter().flat_map(|run| &run.glyphs);
+        cluster_stops(
+            glyphs.map(|glyph| (glyph.index, f32::from(glyph.position.x))),
+            f32::from(shaped.width),
+            grapheme_offsets,
+        )
     }
 }
 

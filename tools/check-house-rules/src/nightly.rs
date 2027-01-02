@@ -1,9 +1,11 @@
 use crate::required_jobs::{MACOS_TESTS, NIGHTLY_MACOS_KEYS, NIGHTLY_PORTABLE_KEYS};
-use crate::workflow::{entries_except, has_step, parse};
+use crate::workflow::{entries_except, is_set, parse, step_index};
 
 pub const PATH: &str = ".github/workflows/nightly.yml";
 
 const JOB: &str = "macos";
+
+const STEP_BEFORE: &str = "links";
 
 const HARMLESS_JOB_KEYS: &[&str] = &["name", "timeout-minutes", "steps", "env"];
 
@@ -31,6 +33,11 @@ fn violations_for(workflow: &str, macos_tests: &str) -> Vec<String> {
     };
     let job = &workflow["jobs"][JOB];
     let mut found = Vec::new();
+    if is_set(&workflow, "defaults") {
+        found.push(format!(
+            "{PATH}: `defaults` can hide the failure of a step: remove it"
+        ));
+    }
     if entries_except(job, HARMLESS_JOB_KEYS) != entries_except(&keys, &[]) {
         found.push(format!(
             "{PATH}: the job `{JOB}` may have only {HARMLESS_JOB_KEYS:?} and these keys, so that \
@@ -38,11 +45,20 @@ fn violations_for(workflow: &str, macos_tests: &str) -> Vec<String> {
         ));
     }
     let step = portable_step(macos_tests);
-    if !has_step(job, &step) {
-        found.push(format!(
+    match step_index(job, &step) {
+        None => found.push(format!(
             "{PATH}: the job `{JOB}` must test every crate that the job Rust on macOS leaves out, \
              except {CHECKS_OF_THE_REPOSITORY:?}, in a step with these keys:\n{step}"
-        ));
+        )),
+        Some(index) => {
+            let mut before = job["steps"].as_vec().into_iter().flatten().take(index);
+            if !before.any(|step| step["id"].as_str() == Some(STEP_BEFORE) && !is_set(step, "if")) {
+                found.push(format!(
+                    "{PATH}: the job `{JOB}` must have a step with `id: {STEP_BEFORE}` and without \
+                     `if` before this step, which is skipped when that one has no result:\n{step}"
+                ));
+            }
+        }
     }
     found
 }
@@ -103,6 +119,28 @@ mod tests {
     }
 
     #[test]
+    fn the_step_that_the_nightly_step_waits_for_must_run_before_it() {
+        let good = nightly();
+        let id = "        id: links\n";
+        let portable = "      - name: The crates that CI tests only on Linux\n";
+        let save = "      - name: Save the failing seeds\n        if: >-\n";
+        for text in [id, portable, save] {
+            assert_eq!(good.matches(text).count(), 1, "{text}");
+        }
+        let moved = format!("      - run: cargo --version\n{id}{save}");
+        for changed in [
+            good.replace(id, "        id: links-large\n"),
+            good.replace(id, ""),
+            good.replace(id, &format!("{id}        if: false\n")),
+            good.replace(id, "").replace(save, &moved),
+        ] {
+            let found = violations(&changed);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("`id: links`"), "{}", found[0]);
+        }
+    }
+
+    #[test]
     fn the_nightly_step_must_run_on_macos_and_fail_when_a_test_fails() {
         let good = nightly();
         let start = good.find("\n  macos:\n").expect("the job exists");
@@ -128,6 +166,10 @@ mod tests {
             let changed = format!("{before}{}{to}{}", &job[..at], &job[at + from.len()..]);
             assert_eq!(violations(&changed).len(), 1, "{to}");
         }
+        let defaults = "defaults:\n  run:\n    shell: bash {0} || true\njobs:\n";
+        let found = violations(&good.replacen("jobs:\n", defaults, 1));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("`defaults`"), "{}", found[0]);
         assert_eq!(violations("a: [").len(), 1);
         assert_eq!(violations("").len(), 2);
     }
