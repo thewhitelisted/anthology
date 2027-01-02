@@ -85,13 +85,13 @@ pub use editor_state::{
     MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
 };
 pub use editor_view::{
-    CancelTask, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, DeleteToLineEnd,
+    CancelTask, CaretRect, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, DeleteToLineEnd,
     DeleteToLineStart, DeleteWordBackward, DeleteWordForward, DocumentEnd, DocumentStart,
     EditorContextMenuState, EditorEvent, EditorStatus, EditorView, FindNext, FindPrev, OpenFind,
     OpenFindReplace, OverlayScrollbarGeometry, Paste, Quit, Redo, Save, SelectAll,
     SelectDocumentEnd, SelectDocumentStart, SelectWordLeft, SelectWordRight, ShiftTab, ToggleBold,
     ToggleBulletLine, ToggleCode, ToggleItalic, ToggleSourceMode, ToggleStrikethrough, ToggleTask,
-    ToggleTaskLine, Undo, WordLeft, WordRight, bind_editor_keys,
+    ToggleTaskLine, Undo, WordLeft, WordRight, bind_editor_keys, caret_rect,
     collapsed_display_math_center_offset, editor_key_bindings, heading_hang_offset,
     overlay_scrollbar_geometry, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
