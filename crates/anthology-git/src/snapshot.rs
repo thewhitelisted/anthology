@@ -627,8 +627,13 @@ impl SnapshotEngine {
                 });
             }
             let restored = match restore_path.as_deref() {
-                Some(repo_path) => lookup_blob_in_tree(self.repo.repo(), new_tree_oid, repo_path)?
-                    .map(|(oid, _)| (repo_path, oid)),
+                Some(repo_path) => {
+                    let blob = lookup_blob_in_tree(self.repo.repo(), new_tree_oid, repo_path)?;
+                    let (oid, _) = blob.ok_or_else(|| GitError::RestorePointMissing {
+                        path: repo_path.to_owned(),
+                    })?;
+                    Some((repo_path, oid))
+                }
                 None => None,
             };
 

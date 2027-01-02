@@ -31,6 +31,8 @@ pub enum GitError {
     Abandoned,
     #[error("no version of {path} could be recorded before restoring it ({reason})")]
     RestorePointSkipped { path: String, reason: String },
+    #[error("{path} has no text to record before restoring it")]
+    RestorePointMissing { path: String },
     #[error("version sink error: {0}")]
     VersionSink(String),
 }

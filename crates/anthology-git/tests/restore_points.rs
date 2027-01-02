@@ -172,6 +172,28 @@ fn a_skipped_path_cannot_be_a_restore_point() {
 }
 
 #[test]
+fn a_path_without_a_file_cannot_be_a_restore_point() {
+    let mut vault = Vault::new();
+    vault.write("note.md", "one\n");
+    let options = vault.options();
+    vault.snapshot(&["note.md"], &options).expect("one");
+    vault.write("other.md", "other\n");
+    let note = vault.engine.snapshot_repo().vault_root().join("note.md");
+    fs::remove_file(note).expect("remove");
+    let tip = vault.engine.snapshot_repo().snapshot_tip().expect("tip");
+    let result = vault.mark(&["note.md", "other.md"], "note.md");
+    assert!(
+        matches!(result, Err(GitError::RestorePointMissing { .. })),
+        "{result:?}"
+    );
+    assert_eq!(
+        vault.engine.snapshot_repo().snapshot_tip().expect("tip"),
+        tip
+    );
+    assert_eq!(vault.rows().len(), 1);
+}
+
+#[test]
 fn given_text_is_recorded_instead_of_the_file_and_the_file_afterwards() {
     let mut vault = Vault::new();
     vault.write("note.md", "theirs\n");
