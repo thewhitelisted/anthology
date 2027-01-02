@@ -423,13 +423,19 @@ fn a_rule_over_negative_space_has_no_width() {
 
 #[test]
 fn rules_have_the_thickness_of_the_font() {
-    for tex in [r"\frac{a}{b}", r"\overline{a}", r"\underline{a}"] {
+    for tex in [
+        r"\frac{a}{b}",
+        r"\overline{a}",
+        r"\underline{a}",
+        r"\sqrt{a}",
+    ] {
         let rendered = render(tex, MathStyle::Inline);
         let rules: Vec<(f32, f32)> = rendered
             .primitives
             .iter()
             .filter_map(|primitive| match primitive {
                 MathPrimitive::Rule { y, height, .. } => Some((*y, *height)),
+                MathPrimitive::StrokePath { stroke_width, .. } => Some((0.0, *stroke_width)),
                 _ => None,
             })
             .collect();
@@ -439,6 +445,31 @@ fn rules_have_the_thickness_of_the_font() {
         close(height / SIZE, 0.068, tex);
         if tex.starts_with(r"\frac") {
             close((rendered.baseline - y - height * 0.5) / SIZE, 0.258, tex);
+        }
+    }
+}
+
+#[test]
+fn every_part_has_the_size_of_its_style() {
+    for (tex, expected) in [
+        (r"\frac{a}{b}", &[0.7, 0.7][..]),
+        (r"\sum_i^n", &[0.7, 0.7, 1.0]),
+        (r"\sum_i", &[0.7, 1.0]),
+        (r"\sum^n", &[0.7, 1.0]),
+        (r"x_i^n", &[0.7, 0.7, 1.0]),
+    ] {
+        let mut sizes: Vec<f32> = render(tex, MathStyle::Inline)
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                MathPrimitive::GlyphRun { font_size, .. } => Some(*font_size / SIZE),
+                _ => None,
+            })
+            .collect();
+        sizes.sort_by(f32::total_cmp);
+        assert_eq!(sizes.len(), expected.len(), "{tex}");
+        for (size, expected) in sizes.iter().zip(expected) {
+            close(*size, *expected, tex);
         }
     }
 }
