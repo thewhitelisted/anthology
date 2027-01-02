@@ -105,6 +105,18 @@ fn an_ignored_note_keeps_my_saved_text_when_the_disk_stops_being_text(cx: &mut T
 }
 
 #[gpui::test]
+fn an_outside_change_missed_during_a_refused_reload_is_shown(cx: &mut TestAppContext) {
+    let vault = Vault::new();
+    ignore_the_note(&vault);
+    let (open, cx) = open(&vault, cx);
+    open.ask(Replacement::Reload, cx);
+    open.external_change(&vault, NOT_TEXT, cx);
+    assert!(!open.has_conflict(cx));
+    expect_my_text_kept(&open, FIRST, cx);
+    assert!(open.has_conflict(cx));
+}
+
+#[gpui::test]
 fn undo_still_brings_my_text_back_when_a_second_change_is_not_text(cx: &mut TestAppContext) {
     let vault = Vault::new();
     ignore_the_note(&vault);

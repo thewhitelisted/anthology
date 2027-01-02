@@ -34,6 +34,7 @@ fn an_outside_change_missed_during_a_failed_reload_is_followed(cx: &mut TestAppC
     open.pass(Duration::from_secs(21), cx);
     assert!(!open.is_held(cx));
     assert_eq!(open.text(cx), "theirs\n");
+    assert_eq!(open.toast(cx), "");
     assert_eq!(versions_of(&open.history(cx)), [FIRST]);
 }
 
