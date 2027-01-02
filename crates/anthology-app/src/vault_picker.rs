@@ -1,5 +1,4 @@
 use std::env;
-use std::fs::OpenOptions;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -166,25 +165,6 @@ pub fn format_last_opened(last_opened: Option<i64>, now: i64) -> String {
         format!("{}h ago", delta / 3600)
     } else {
         format!("{}d ago", delta / 86_400)
-    }
-}
-
-pub fn create_new_note_in_dir(dir: &Path) -> io::Result<PathBuf> {
-    let mut attempt = 1usize;
-    loop {
-        let file_name = if attempt == 1 {
-            "Untitled.md".to_owned()
-        } else {
-            format!("Untitled {attempt}.md")
-        };
-        let path = dir.join(file_name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => return Ok(path),
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                attempt += 1;
-            }
-            Err(err) => return Err(err),
-        }
     }
 }
 

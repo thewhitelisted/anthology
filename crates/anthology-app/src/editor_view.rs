@@ -67,14 +67,18 @@ use crate::ui_chrome::{render_keybind_footer_compact, render_keycap};
 use crate::vault::DiskVault;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
+mod caret;
 mod editing_helpers;
 mod math_paint;
+mod smart_paste;
 
+pub use caret::{CaretRect, caret_rect};
 use editing_helpers::{
     auto_close_pair, is_closing_delim, is_escaped_at, is_in_code_or_verbatim,
-    next_char_allows_autoclose, normalize_paste_line_endings, paste_url_over_selection,
+    next_char_allows_autoclose, normalize_paste_line_endings,
 };
 use math_paint::{MathPaintItem, math_paint_items};
+pub use smart_paste::smart_paste_text;
 
 const EDITOR_PADDING_X: f32 = 52.0;
 pub const CODE_BLOCK_PAD_X: f32 = 14.0;
@@ -1174,10 +1178,10 @@ impl EditorView {
     fn active_note_rel(&self) -> Option<PathBuf> {
         let root = self.vault_root.as_deref()?;
         let note_text = self.note.text();
-        let path = note_text.file_path()?;
-        relative_session_path(root, path)
+        let path = note_text.link_base_path()?;
+        relative_session_path(root, &path)
             .or_else(|| {
-                let canon_file = std::fs::canonicalize(path).ok()?;
+                let canon_file = std::fs::canonicalize(&path).ok()?;
                 let canon_root = std::fs::canonicalize(root).ok()?;
                 relative_session_path(&canon_root, &canon_file)
             })
@@ -2645,9 +2649,12 @@ impl EditorView {
                 return;
             }
             if let Some(text) = item.text() {
-                let selected = self.note.state().selected_text();
-                let link = selected.and_then(|selected| paste_url_over_selection(&selected, &text));
-                self.insert_external_text(link.as_deref().unwrap_or(&text), cx);
+                let pasted = {
+                    let state = self.note.state();
+                    let range = state.selected_range();
+                    smart_paste_text(&state.text(), state.document(), range, &text)
+                };
+                self.insert_external_text(&pasted, cx);
             }
         }
     }
@@ -2808,7 +2815,6 @@ impl EditorView {
         };
         self.refresh_today();
         let previous_status = self.note.state().status_message().to_owned();
-        let was_dirty = self.note.state().is_dirty();
         let result = self
             .vim
             .registry()
@@ -2816,7 +2822,7 @@ impl EditorView {
         self.vim.notify_edited(&result.applied);
         self.vim.settle_normal_caret(&mut self.note.state());
         self.start_completion_feedback(previous_status, result.repeat_completions);
-        if name.as_str() == "file.save" && was_dirty && !self.note.state().is_dirty() {
+        if result.saved {
             cx.emit(EditorEvent::Saved);
         }
         if let Some(action) = result.action {
@@ -3953,7 +3959,7 @@ impl Element for EditorCanvasElement {
                 view.math_cache.clone(),
                 view.shaped_line_cache.clone(),
                 view.image_cache.clone(),
-                view.note.text().file_path().map(Path::to_path_buf),
+                view.note.text().link_base_path(),
                 view.vault_root.clone(),
                 view.source_mode,
                 num,
@@ -4075,7 +4081,6 @@ impl Element for EditorCanvasElement {
         let sel_ranges = selection_ranges_for_paint(&state);
         let head = state.selection().head;
         let head_line = layout.visual_line_layout_at(head);
-        let head_hang = heading_hang_offset(head_line);
         let caret_logical_line = head_line.logical_line;
         let content_left = bounds.left() + px(CODE_BLOCK_PAD_X + gutter_w);
         let content_w = px(width);
@@ -4621,44 +4626,19 @@ impl Element for EditorCanvasElement {
             && cursor_line_top + head_line.height >= 0.0
             && cursor_line_top <= height)
             .then(|| {
-                let caret_x = layout.x_of(head) - head_hang;
-                let caret_width = match state.caret_shape() {
-                    CaretShape::Bar => 2.0_f32,
-                    CaretShape::Block | CaretShape::Underline => {
-                        let next_off = content
-                            .next_grapheme_boundary(head)
-                            .ok()
-                            .flatten()
-                            .unwrap_or(head);
-                        let next_x = if next_off > head && next_off <= head_line.range.end {
-                            layout.x_of(next_off) - head_hang
-                        } else {
-                            caret_x + 9.0
-                        };
-                        (next_x - caret_x).max(8.0)
-                    }
-                };
-                let (caret_top, caret_height, color) = match state.caret_shape() {
-                    CaretShape::Bar => (
-                        cursor_line_top + 2.0,
-                        (head_line.height - 4.0).max(14.0),
-                        theme.caret,
-                    ),
-                    CaretShape::Block => (
-                        cursor_line_top + 2.0,
-                        (head_line.height - 4.0).max(14.0),
-                        theme.caret.alpha(0.35),
-                    ),
-                    CaretShape::Underline => (
-                        cursor_line_top + (head_line.height - 4.0).max(2.0),
-                        2.0_f32,
-                        theme.caret,
-                    ),
+                let shape = state.caret_shape();
+                let rect = caret_rect(&layout, &shaper, head, shape);
+                let color = match shape {
+                    CaretShape::Bar | CaretShape::Underline => theme.caret,
+                    CaretShape::Block => theme.caret.alpha(0.35),
                 };
                 fill(
                     Bounds::new(
-                        point(content_left + px(caret_x), bounds.top() + px(caret_top)),
-                        size(px(caret_width), px(caret_height)),
+                        point(
+                            content_left + px(rect.left),
+                            bounds.top() + px(rect.top - scroll_y),
+                        ),
+                        size(px(rect.width), px(rect.height)),
                     ),
                     color,
                 )

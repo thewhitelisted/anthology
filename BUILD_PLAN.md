@@ -40,7 +40,7 @@ Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (s
 * Caret, selection, mouse, standard macOS keybindings, undo/redo, IME.
 * `CommandRegistry` + declarative keymap table from day one (every action is a named command).
 * `anthology-vim` core (model-first Lean, scope as in Track B under "Execution Strategy", + Rust): Normal/Insert/Visual (char/line/block)/Operator-pending/Replace/Search/`:` command-line, core motions/operators/counts, separate `""` vs `"+` registers (`unnamedplus` option), jump list (`Ctrl-O`/`Ctrl-I`), semantic dot-repeat, declarative `[vim]` TOML config (toggleable, OFF by default), cursor shapes, status bar mode/command bar, and which-key hint strip.
-* Autosave (~300 ms idle) with disk-hash guard; conflict banner with inline diff; silent reload of clean buffers as an undoable transaction; non-UTF-8 read-only banner.
+* Autosave (~300 ms idle) for notes that have a file, with disk-hash guard; new notes are in-memory drafts until first saved; conflict banner with inline diff; silent reload of clean buffers as an undoable transaction; non-UTF-8 read-only banner.
 * Fuzzy file finder (`nucleo`, < 10 ms), full-text search panel (FTS5), command palette.
 
 **Exit:** usable as a plain Markdown editor for a week of dogfooding; zero data-loss bugs in a scripted "external editor fights autosave" test.
@@ -87,7 +87,7 @@ Queued until one of the three active tracks frees up (see "Execution Strategy");
 * `file_versions` table populated per snapshot; background rebuild from the ref.
 * Previous versions panel: Auto-snapshots + Git commits (last 50, lazy), `+N/−M` vs previous version, read-only preview, Restore (pre-snapshot + buffer transaction).
 
-**Exit:** kill-9 during edits loses ≤ 300 ms of typing and zero snapshots corrupt; 10k-file incremental snapshot of 5 dirty files < 20 ms; an existing repo's `HEAD`, index, and `git status` are byte-identical before/after a day of use.
+**Exit:** kill-9 during edits of notes that have a file loses ≤ 300 ms of typing (a never-saved draft may be lost) and zero snapshots corrupt; 10k-file incremental snapshot of 5 dirty files < 20 ms; an existing repo's `HEAD`, index, and `git status` are byte-identical before/after a day of use.
 
 ---
 

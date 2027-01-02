@@ -651,7 +651,29 @@ fn file_tree_enter_opens_note_and_cmd_n_creates_in_selected_folder(cx: &mut Test
 
     cx.simulate_keystrokes("cmd-n");
     cx.run_until_parked();
+    assert!(!dir.path().join("inbox/Untitled.md").exists());
+    workspace.read_with(cx, |ws, cx| {
+        let ed = ws.focused_editor().expect("draft editor").read(cx);
+        let text = ed.note().text();
+        assert!(text.is_draft());
+        assert_eq!(
+            text.draft_target_dir().and_then(Path::file_name),
+            Some(std::ffi::OsStr::new("inbox"))
+        );
+    });
+
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
     assert!(dir.path().join("inbox/Untitled.md").exists());
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| {
+            ws.file_tree()
+                .selected_row()
+                .and_then(FileTreeRow::rel_path)
+                .map(Path::to_path_buf)
+        }),
+        Some(PathBuf::from("inbox/Untitled.md"))
+    );
 
     workspace.update_in(cx, |ws, window, _| ws.focus_file_tree(window));
     workspace.update(cx, |ws, _| {

@@ -1,7 +1,5 @@
 use anthology_parse::{BlockKind, Document, Inline};
 
-use crate::links_ui::format_url_link;
-
 pub(super) fn normalize_paste_line_endings(text: &str, line_ending: &str) -> String {
     if !text.contains('\r') && line_ending == "\n" {
         return text.to_owned();
@@ -21,23 +19,6 @@ pub(super) fn normalize_paste_line_endings(text: &str, line_ending: &str) -> Str
         }
     }
     out
-}
-
-pub(super) fn paste_url_over_selection(selected: &str, clipboard: &str) -> Option<String> {
-    if selected.is_empty() || selected.contains('\n') || selected.contains('\r') {
-        return None;
-    }
-    let trimmed = clipboard.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-        || trimmed.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    let sel_trimmed = selected.trim();
-    if sel_trimmed.starts_with("http://") || sel_trimmed.starts_with("https://") {
-        return None;
-    }
-    Some(format_url_link(trimmed, Some(selected)))
 }
 
 pub(super) fn auto_close_pair(ch: u8) -> Option<u8> {
