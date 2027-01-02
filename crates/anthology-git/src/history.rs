@@ -169,16 +169,11 @@ pub fn rebuild_versions_from_ref<S: VersionSink>(
     snapshot_repo: &SnapshotRepo,
     sink: &mut S,
 ) -> Result<usize, GitError> {
-    sink.clear()
-        .map_err(|err| GitError::VersionSink(err.to_string()))?;
-
-    let Some(tip) = snapshot_repo.snapshot_tip()? else {
-        return Ok(0);
-    };
+    let tip = snapshot_repo.snapshot_tip()?;
 
     let repo = snapshot_repo.repo();
     let mut chain = Vec::new();
-    let mut current = Some(tip);
+    let mut current = tip;
     while let Some(oid) = current {
         let commit = repo.find_commit(oid)?;
         chain.push(oid);
@@ -186,7 +181,7 @@ pub fn rebuild_versions_from_ref<S: VersionSink>(
     }
     chain.reverse();
 
-    let mut total = 0usize;
+    let mut versions = Vec::new();
     let mut prev_tree_oid: Option<Oid> = None;
     for commit_oid in chain {
         let commit = repo.find_commit(commit_oid)?;
@@ -202,22 +197,20 @@ pub fn rebuild_versions_from_ref<S: VersionSink>(
             }
             None => None,
         };
-        let records = version_records(
+        versions.extend(version_records(
             snapshot_repo,
             changed_blobs_between(repo, prev_tree.as_ref(), &tree)?,
             restored.as_ref().map(|(path, oid)| (path.as_str(), *oid)),
             commit_oid,
             commit.time().seconds(),
-        );
-        if !records.is_empty() {
-            total += records.len();
-            sink.record_versions(&records)
-                .map_err(|err| GitError::VersionSink(err.to_string()))?;
-        }
+        ));
         prev_tree_oid = Some(tree_oid);
     }
 
-    Ok(total)
+    let tip = tip.map(|oid| oid.to_string());
+    sink.replace_all(&versions, tip.as_deref())
+        .map_err(|err| GitError::VersionSink(err.to_string()))?;
+    Ok(versions.len())
 }
 
 fn changed_blobs_between(

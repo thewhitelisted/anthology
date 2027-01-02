@@ -239,11 +239,16 @@ struct BrokenSink;
 impl VersionSink for BrokenSink {
     type Error = Unavailable;
 
-    fn record_versions(&mut self, _: &[FileVersionRecord]) -> Result<(), Unavailable> {
+    fn record_commit(
+        &mut self,
+        _: &[FileVersionRecord],
+        _: Option<&str>,
+        _: &str,
+    ) -> Result<(), Unavailable> {
         Err(Unavailable)
     }
 
-    fn clear(&mut self) -> Result<(), Unavailable> {
+    fn replace_all(&mut self, _: &[FileVersionRecord], _: Option<&str>) -> Result<(), Unavailable> {
         Err(Unavailable)
     }
 }

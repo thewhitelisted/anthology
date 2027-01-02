@@ -31,25 +31,38 @@ impl<'a> VaultDbVersionSink<'a> {
     }
 }
 
+fn rows(versions: &[FileVersionRecord]) -> Vec<FileVersion> {
+    versions
+        .iter()
+        .map(|record| FileVersion {
+            path: record.path.clone(),
+            commit_oid: record.commit_oid.clone(),
+            blob_oid: record.blob_oid.clone(),
+            timestamp: record.timestamp,
+            restore_point: record.restore_point,
+        })
+        .collect()
+}
+
 impl VersionSink for VaultDbVersionSink<'_> {
     type Error = DbError;
 
-    fn record_versions(&mut self, versions: &[FileVersionRecord]) -> Result<(), Self::Error> {
-        let entries: Vec<FileVersion> = versions
-            .iter()
-            .map(|record| FileVersion {
-                path: record.path.clone(),
-                commit_oid: record.commit_oid.clone(),
-                blob_oid: record.blob_oid.clone(),
-                timestamp: record.timestamp,
-                restore_point: record.restore_point,
-            })
-            .collect();
-        self.db.record_file_versions(&entries)
+    fn record_commit(
+        &mut self,
+        versions: &[FileVersionRecord],
+        parent: Option<&str>,
+        commit: &str,
+    ) -> Result<(), DbError> {
+        self.db
+            .record_commit_versions(&rows(versions), parent, commit)
     }
 
-    fn clear(&mut self) -> Result<(), Self::Error> {
-        self.db.clear_file_versions()
+    fn replace_all(
+        &mut self,
+        versions: &[FileVersionRecord],
+        tip: Option<&str>,
+    ) -> Result<(), DbError> {
+        self.db.replace_file_versions(&rows(versions), tip)
     }
 }
 
@@ -379,10 +392,10 @@ impl SnapshotService {
     }
 
     fn record_outcome(&mut self, outcome: &SnapshotOutcome, now_ns: i128) {
-        if let Some(commit) = outcome.commit_oid.as_deref() {
-            if outcome.index_error.is_none() {
-                self.extend_index_to(commit);
-            }
+        if let Some(error) = outcome.index_error.as_deref() {
+            eprintln!("anthology: the version list will be rebuilt: {error}");
+        }
+        if outcome.commit_oid.is_some() {
             self.last_snapshot_at =
                 Some(i64::try_from(now_ns.div_euclid(1_000_000_000)).unwrap_or(0));
         }
@@ -402,14 +415,8 @@ impl SnapshotService {
     }
 
     pub fn rebuild_versions_cache(&mut self) -> Result<usize, GitError> {
-        let tip = self.tip()?;
         let mut sink = VaultDbVersionSink::new(&mut self.db);
         let count = rebuild_versions_from_ref(self.engine.snapshot_repo(), &mut sink)?;
-        if let Some(tip) = tip {
-            self.db
-                .set_indexed_version_tip(&tip)
-                .map_err(|err| GitError::VersionSink(err.to_string()))?;
-        }
         self.last_snapshot_at = Self::read_tip_timestamp(&self.engine);
         self.refresh_branch_name();
         Ok(count)
@@ -427,25 +434,6 @@ impl SnapshotService {
     fn tip(&self) -> Result<Option<String>, GitError> {
         let tip = self.engine.snapshot_repo().snapshot_tip()?;
         Ok(tip.map(|oid| oid.to_string()))
-    }
-
-    fn extend_index_to(&mut self, commit_oid: &str) {
-        let Ok(indexed) = self.db.indexed_version_tip() else {
-            return;
-        };
-        if self
-            .parent_of(commit_oid)
-            .is_ok_and(|parent| parent == indexed)
-            && let Err(error) = self.db.set_indexed_version_tip(commit_oid)
-        {
-            eprintln!("anthology: the version list will be rebuilt: {error}");
-        }
-    }
-
-    fn parent_of(&self, commit_oid: &str) -> Result<Option<String>, GitError> {
-        let repo = self.engine.snapshot_repo().repo();
-        let commit = repo.find_commit_by_prefix(commit_oid)?;
-        Ok(commit.parent_id(0).ok().map(|oid| oid.to_string()))
     }
 
     pub(crate) fn list(&mut self, rel_path: &str) -> Listed {
@@ -466,7 +454,9 @@ impl SnapshotService {
         rel_path: &str,
         limit: usize,
     ) -> Result<(Vec<VersionListItem>, Vec<VersionListItem>), GitError> {
-        self.ensure_versions_indexed()?;
+        if let Err(error) = self.ensure_versions_indexed() {
+            eprintln!("anthology: the version list could not be rebuilt: {error}");
+        }
         let db_rows = self
             .db
             .list_file_versions_limited(rel_path, limit)

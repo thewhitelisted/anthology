@@ -109,6 +109,53 @@ fn a_commit_that_never_reached_the_index_is_listed_after_a_relaunch() {
     assert_eq!(listed(&mut after), 3);
 }
 
+#[test]
+fn a_version_whose_rows_could_not_be_written_is_listed_later() {
+    let vault = Vault::new();
+    let mut service = service(&vault);
+    record(&mut service, &vault, "one\n");
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON file_versions
+                  BEGIN SELECT RAISE(ABORT, 'refused'); END;";
+    service
+        .db()
+        .connection()
+        .execute_batch(refuse)
+        .expect("refuse");
+    fs::write(vault.note(), "two\n").expect("write");
+    let outcome = service.record_paths(&["note.md"]).expect("version");
+    assert!(outcome.commit_oid.is_some() && outcome.index_error.is_some());
+    let allow = "DROP TRIGGER refuse;";
+    service
+        .db()
+        .connection()
+        .execute_batch(allow)
+        .expect("allow");
+    record(&mut service, &vault, "three\n");
+    assert_eq!(listed(&mut service), 3);
+}
+
+#[test]
+fn versions_stay_listed_when_the_history_cannot_be_walked() {
+    let vault = Vault::new();
+    let mut before = service(&vault);
+    for text in ["one\n", "two\n"] {
+        record(&mut before, &vault, text);
+    }
+    let rows = before.db().list_file_versions("note.md").expect("rows");
+    let (folder, file) = rows[1].commit_oid.split_at(2);
+    fs::remove_file(vault.repo().join("objects").join(folder).join(file)).expect("damage");
+    let forget = "DELETE FROM version_index;";
+    before
+        .db()
+        .connection()
+        .execute_batch(forget)
+        .expect("forget");
+    drop(before);
+    let mut after = service(&vault);
+    assert!(after.ensure_versions_indexed().is_err());
+    assert_eq!(listed(&mut after), 2);
+}
+
 #[gpui::test]
 fn the_panel_lists_versions_after_a_panic_poisoned_the_history(cx: &mut TestAppContext) {
     let vault = Vault::new();

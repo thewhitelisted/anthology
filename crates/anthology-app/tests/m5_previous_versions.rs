@@ -173,7 +173,7 @@ fn version_sink_persists_and_rebuilds_from_snapshot_ref() {
     assert!(second.commit_oid.is_some());
     assert_eq!(db.list_file_versions("note.md").expect("list").len(), 2);
 
-    db.clear_file_versions().expect("clear");
+    db.replace_file_versions(&[], None).expect("clear");
     assert_eq!(db.count_file_versions().expect("count"), 0);
 
     let rebuilt = rebuild_versions_from_ref(

@@ -110,8 +110,18 @@ pub struct FileVersionRecord {
 pub trait VersionSink {
     type Error: std::error::Error + Send + Sync + 'static;
 
-    fn record_versions(&mut self, versions: &[FileVersionRecord]) -> Result<(), Self::Error>;
-    fn clear(&mut self) -> Result<(), Self::Error>;
+    fn record_commit(
+        &mut self,
+        versions: &[FileVersionRecord],
+        parent: Option<&str>,
+        commit: &str,
+    ) -> Result<(), Self::Error>;
+
+    fn replace_all(
+        &mut self,
+        versions: &[FileVersionRecord],
+        tip: Option<&str>,
+    ) -> Result<(), Self::Error>;
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -120,11 +130,16 @@ pub struct NoopVersionSink;
 impl VersionSink for NoopVersionSink {
     type Error = Infallible;
 
-    fn record_versions(&mut self, _versions: &[FileVersionRecord]) -> Result<(), Self::Error> {
+    fn record_commit(
+        &mut self,
+        _: &[FileVersionRecord],
+        _: Option<&str>,
+        _: &str,
+    ) -> Result<(), Self::Error> {
         Ok(())
     }
 
-    fn clear(&mut self) -> Result<(), Self::Error> {
+    fn replace_all(&mut self, _: &[FileVersionRecord], _: Option<&str>) -> Result<(), Self::Error> {
         Ok(())
     }
 }
@@ -154,13 +169,22 @@ impl MemoryVersionSink {
 impl VersionSink for MemoryVersionSink {
     type Error = Infallible;
 
-    fn record_versions(&mut self, versions: &[FileVersionRecord]) -> Result<(), Self::Error> {
+    fn record_commit(
+        &mut self,
+        versions: &[FileVersionRecord],
+        _: Option<&str>,
+        _: &str,
+    ) -> Result<(), Self::Error> {
         self.records.extend_from_slice(versions);
         Ok(())
     }
 
-    fn clear(&mut self) -> Result<(), Self::Error> {
-        self.records.clear();
+    fn replace_all(
+        &mut self,
+        versions: &[FileVersionRecord],
+        _: Option<&str>,
+    ) -> Result<(), Self::Error> {
+        self.records = versions.to_vec();
         Ok(())
     }
 }

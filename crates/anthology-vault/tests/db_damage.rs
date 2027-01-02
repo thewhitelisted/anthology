@@ -273,8 +273,8 @@ fn ask_every_write(db: &mut VaultDb) -> Answers {
         let recorded = db.record_file_version(&version(i));
         answer(&mut all, "record_file_version", recorded);
     }
-    let marked = db.set_indexed_version_tip("newer");
-    answer(&mut all, "set_indexed_version_tip", marked);
+    let recorded = db.record_commit_versions(&[version(5)], Some("tip"), "newer");
+    answer(&mut all, "record_commit_versions", recorded);
     for i in [1, 3, NOTES + 1] {
         answer(&mut all, "delete_file", db.delete_file(&path_of(i)));
     }
@@ -315,7 +315,7 @@ fn sound() -> &'static Sound {
         gone.body = "freed ".repeat(4000);
         db.upsert_file(&gone).expect("upsert");
         db.delete_file(&gone.path).expect("delete");
-        db.set_indexed_version_tip("tip").expect("tip");
+        db.record_commit_versions(&[], None, "tip").expect("tip");
         save_an_index(&mut db);
         db.connection()
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")

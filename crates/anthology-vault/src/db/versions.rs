@@ -1,80 +1,84 @@
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::VaultDb;
 use super::types::{DbError, FileVersion};
 
+fn upsert_versions(conn: &Connection, entries: &[FileVersion]) -> Result<(), DbError> {
+    let mut stmt = conn.prepare_cached(
+        "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp, restore_point)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(path, commit_oid) DO UPDATE SET
+             blob_oid = excluded.blob_oid,
+             timestamp = excluded.timestamp,
+             restore_point = excluded.restore_point",
+    )?;
+    for entry in entries {
+        stmt.execute(params![
+            &entry.path,
+            &entry.commit_oid,
+            &entry.blob_oid,
+            entry.timestamp,
+            entry.restore_point,
+        ])?;
+    }
+    Ok(())
+}
+
+fn stored_tip(conn: &Connection) -> Result<Option<String>, DbError> {
+    Ok(conn
+        .query_row("SELECT tip FROM version_index WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .optional()?)
+}
+
+fn store_tip(conn: &Connection, commit_oid: &str) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO version_index (id, tip) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET tip = excluded.tip",
+        params![commit_oid],
+    )?;
+    Ok(())
+}
+
 impl VaultDb {
     pub fn record_file_version(&mut self, entry: &FileVersion) -> Result<(), DbError> {
-        self.conn.execute(
-            "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp, restore_point)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(path, commit_oid) DO UPDATE SET
-                 blob_oid = excluded.blob_oid,
-                 timestamp = excluded.timestamp,
-                 restore_point = excluded.restore_point",
-            params![
-                &entry.path,
-                &entry.commit_oid,
-                &entry.blob_oid,
-                entry.timestamp,
-                entry.restore_point,
-            ],
-        )?;
-        Ok(())
+        upsert_versions(&self.conn, std::slice::from_ref(entry))
     }
 
-    pub fn record_file_versions(&mut self, entries: &[FileVersion]) -> Result<(), DbError> {
-        if entries.is_empty() {
-            return Ok(());
-        }
+    pub fn record_commit_versions(
+        &mut self,
+        entries: &[FileVersion],
+        parent: Option<&str>,
+        commit: &str,
+    ) -> Result<(), DbError> {
         let tx = self.conn.transaction()?;
-        {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp, restore_point)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(path, commit_oid) DO UPDATE SET
-                     blob_oid = excluded.blob_oid,
-                     timestamp = excluded.timestamp,
-                     restore_point = excluded.restore_point",
-            )?;
-            for entry in entries {
-                stmt.execute(params![
-                    &entry.path,
-                    &entry.commit_oid,
-                    &entry.blob_oid,
-                    entry.timestamp,
-                    entry.restore_point,
-                ])?;
-            }
+        upsert_versions(&tx, entries)?;
+        if stored_tip(&tx)?.as_deref() == parent {
+            store_tip(&tx, commit)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    pub fn clear_file_versions(&mut self) -> Result<(), DbError> {
+    pub fn replace_file_versions(
+        &mut self,
+        entries: &[FileVersion],
+        tip: Option<&str>,
+    ) -> Result<(), DbError> {
         let tx = self.conn.transaction()?;
         tx.execute("DELETE FROM version_index", [])?;
         tx.execute("DELETE FROM file_versions", [])?;
+        upsert_versions(&tx, entries)?;
+        if let Some(tip) = tip {
+            store_tip(&tx, tip)?;
+        }
         tx.commit()?;
         Ok(())
     }
 
     pub fn indexed_version_tip(&self) -> Result<Option<String>, DbError> {
-        Ok(self
-            .conn
-            .query_row("SELECT tip FROM version_index WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .optional()?)
-    }
-
-    pub fn set_indexed_version_tip(&mut self, commit_oid: &str) -> Result<(), DbError> {
-        self.conn.execute(
-            "INSERT INTO version_index (id, tip) VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET tip = excluded.tip",
-            params![commit_oid],
-        )?;
-        Ok(())
+        stored_tip(&self.conn)
     }
 
     pub fn count_file_versions(&self) -> Result<usize, DbError> {

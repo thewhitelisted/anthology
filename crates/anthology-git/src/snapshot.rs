@@ -656,13 +656,11 @@ impl SnapshotEngine {
                         commit_oid,
                         timestamp_secs,
                     );
-                    let index_error = if versions.is_empty() {
-                        None
-                    } else {
-                        sink.record_versions(&versions)
-                            .err()
-                            .map(|err| err.to_string())
-                    };
+                    let parent = parent_oid.map(|oid| oid.to_string());
+                    let index_error = sink
+                        .record_commit(&versions, parent.as_deref(), &commit_oid.to_string())
+                        .err()
+                        .map(|err| err.to_string());
                     return Ok(SnapshotOutcome {
                         commit_oid: Some(commit_oid.to_string()),
                         tree_oid: new_tree_oid.to_string(),

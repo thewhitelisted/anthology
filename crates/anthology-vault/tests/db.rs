@@ -1461,7 +1461,7 @@ fn a_tag_is_stored_exactly_when_it_has_no_span_or_a_whole_one_in_order() {
 }
 
 #[test]
-fn file_versions_batch_insert_limit_count_and_clear() {
+fn file_versions_record_limit_count_and_replace() {
     let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
     assert_eq!(db.count_file_versions().expect("empty count"), 0);
 
@@ -1495,7 +1495,8 @@ fn file_versions_batch_insert_limit_count_and_clear() {
             restore_point: false,
         },
     ];
-    db.record_file_versions(&batch).expect("batch insert");
+    db.record_commit_versions(&batch, Some("unseen"), "commit3")
+        .expect("batch insert");
     assert_eq!(db.count_file_versions().expect("count"), 4);
 
     let all_a = db.list_file_versions("notes/a.md").expect("list a");
@@ -1532,13 +1533,25 @@ fn file_versions_batch_insert_limit_count_and_clear() {
     assert_eq!(updated[0].timestamp, 1_700_000_400);
 
     assert_eq!(db.indexed_version_tip().expect("no tip"), None);
-    for tip in ["first", "second"] {
-        db.set_indexed_version_tip(tip).expect("set tip");
-        let stored = db.indexed_version_tip().expect("tip");
-        assert_eq!(stored.as_deref(), Some(tip));
+    for (parent, commit, stored) in [
+        (None, "first", "first"),
+        (Some("first"), "second", "second"),
+        (Some("first"), "branched", "second"),
+        (None, "unrelated", "second"),
+    ] {
+        db.record_commit_versions(&[], parent, commit)
+            .expect("record");
+        let tip = db.indexed_version_tip().expect("tip");
+        assert_eq!(tip.as_deref(), Some(stored), "{commit}");
     }
 
-    db.clear_file_versions().expect("clear");
+    db.replace_file_versions(&batch[..1], Some("rebuilt"))
+        .expect("replace");
+    assert_eq!(db.count_file_versions().expect("replaced"), 1);
+    let tip = db.indexed_version_tip().expect("tip");
+    assert_eq!(tip.as_deref(), Some("rebuilt"));
+
+    db.replace_file_versions(&[], None).expect("clear");
     assert_eq!(db.count_file_versions().expect("after clear"), 0);
     assert_eq!(db.indexed_version_tip().expect("cleared tip"), None);
     assert!(
@@ -1546,4 +1559,37 @@ fn file_versions_batch_insert_limit_count_and_clear() {
             .expect("empty")
             .is_empty()
     );
+}
+
+#[test]
+fn rows_and_tip_are_stored_together_or_not_at_all() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+    let version = |commit: &str| FileVersion {
+        path: "note.md".to_owned(),
+        commit_oid: commit.to_owned(),
+        blob_oid: "blob".to_owned(),
+        timestamp: 1,
+        restore_point: false,
+    };
+    db.record_commit_versions(&[version("one")], None, "one")
+        .expect("record");
+    for table in ["version_index", "file_versions"] {
+        db.connection()
+            .execute_batch(&format!(
+                "CREATE TRIGGER refuse BEFORE INSERT ON {table}
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+            ))
+            .expect("refuse writes");
+        let recorded = db.record_commit_versions(&[version("two")], Some("one"), "two");
+        assert!(recorded.is_err(), "{table}");
+        let replaced = db.replace_file_versions(&[version("two")], Some("two"));
+        assert!(replaced.is_err(), "{table}");
+        db.connection()
+            .execute_batch("DROP TRIGGER refuse;")
+            .expect("allow writes");
+        let rows = db.list_file_versions("note.md").expect("list");
+        assert_eq!(rows, [version("one")], "{table}");
+        let tip = db.indexed_version_tip().expect("tip");
+        assert_eq!(tip.as_deref(), Some("one"), "{table}");
+    }
 }
