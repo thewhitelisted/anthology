@@ -9,6 +9,8 @@ use gpui::{
     rgba,
 };
 
+pub const SYSTEM_UI_MEDIUM: FontWeight = FontWeight(510.0);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskTone {
     Active,
@@ -461,5 +463,60 @@ impl EditorTheme {
                 self.text_muted
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CORE_TEXT_WEIGHTS: [f32; 9] = [-0.7, -0.5, -0.23, 0.0, 0.2, 0.3, 0.4, 0.6, 0.8];
+    const REGULAR: f32 = 0.0;
+    const MEDIUM: f32 = 0.23;
+    const SEMIBOLD: f32 = 0.3;
+    const BOLD: f32 = 0.4;
+
+    fn css_weight(core_text: f32) -> f32 {
+        let above = CORE_TEXT_WEIGHTS.partition_point(|weight| *weight <= core_text);
+        let below = above - 1;
+        let step = CORE_TEXT_WEIGHTS[above] - CORE_TEXT_WEIGHTS[below];
+        (below as f32 + (core_text - CORE_TEXT_WEIGHTS[below]) / step) * 100.0 + 100.0
+    }
+
+    fn matched_face(faces: &[f32], query: FontWeight) -> f32 {
+        let css = |face: &&f32| css_weight(**face);
+        let query = query.0;
+        if let Some(exact) = faces.iter().find(|face| css(face) == query) {
+            return *exact;
+        }
+        if (450.0..=500.0).contains(&query)
+            && let Some(regular) = faces.iter().find(|face| css(face) == 400.0)
+        {
+            return *regular;
+        }
+        let heavier = faces
+            .iter()
+            .filter(|face| css(face) >= query)
+            .min_by(|a, b| css(a).total_cmp(&css(b)));
+        let lighter = faces
+            .iter()
+            .filter(|face| css(face) <= query)
+            .max_by(|a, b| css(a).total_cmp(&css(b)));
+        let preferred = if query > 500.0 {
+            heavier.or(lighter)
+        } else {
+            lighter.or(heavier)
+        };
+        *preferred.expect("a face")
+    }
+
+    #[test]
+    fn the_system_ui_medium_weight_selects_the_medium_face() {
+        let faces = [REGULAR, MEDIUM, SEMIBOLD, BOLD];
+        assert!((css_weight(MEDIUM) - 530.0).abs() < 0.1);
+        assert_eq!(matched_face(&faces, FontWeight::MEDIUM), REGULAR);
+        assert_eq!(matched_face(&faces, SYSTEM_UI_MEDIUM), MEDIUM);
+        assert_eq!(matched_face(&faces, FontWeight::SEMIBOLD), SEMIBOLD);
+        assert!(SYSTEM_UI_MEDIUM.0 < css_weight(MEDIUM) - 1.0);
     }
 }

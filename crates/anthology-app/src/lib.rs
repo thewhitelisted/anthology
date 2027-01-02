@@ -33,6 +33,7 @@ pub mod math_cache;
 pub mod math_snippets;
 pub mod mouse_selection;
 pub mod note_views;
+pub mod outline;
 pub mod pill;
 pub mod quick_open;
 pub mod session;
@@ -142,6 +143,12 @@ pub use math_snippets::{
 };
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use note_views::{NoteText, NoteView};
+pub use outline::{
+    OUTLINE_MIN_HEADINGS, OUTLINE_SCROLL_TOP_OFFSET, OutlineHeading, OutlineInk, OutlinePlace,
+    OutlineRow, OutlineSpace, OutlineTitleClip, OutlineTitlePaint, active_heading_index,
+    available_left_margin, extract_document_headings, listed_outline_heading, main_outline_level,
+    outline_scroll_to_show,
+};
 pub use quick_open::{QuickOpenMode, QuickOpenState};
 pub use session::{
     RestoredPane, RestoredSession, RestoredTab, SESSION_FILE_NAME, SESSION_VERSION, Session,
@@ -156,7 +163,7 @@ pub use settings::{
 pub use shaper::GpuiTextShaper;
 pub use sidebar_panel::SidebarPanel;
 pub use task_feedback::{CompletionFeedback, Toast};
-pub use theme::{EditorTheme, TaskTone};
+pub use theme::{EditorTheme, SYSTEM_UI_MEDIUM, TaskTone};
 pub use ui_chrome::{render_keybind_footer, render_keybind_footer_compact, render_keycap};
 pub use vault_picker::{
     DiskSnapshotInspector, DynBookmarks, DynVolume, EMPTY_VAULT_HELPER, FolderPickOrigin,
@@ -181,7 +188,7 @@ pub use workspace_view::{
     HideApp, MAX_CLOSED_TABS, MinimizeWindow, NewFolder, NewNote, NextTab, OpenCommandPalette,
     OpenFileFinder, OpenFullTextSearch, OpenLinkPicker, OpenSettings, OpenVaultPicker, PrevTab,
     RenameNote, ReopenClosedTab, ResetZoom, RevealCurrentNote, RevealInFinder, SIDE_PANEL_W,
-    SplitRight, ToggleAgenda, ToggleBacklinks, ToggleFullScreen, ToggleSidebar, ToggleTheme,
-    ToggleVersionsPanel, WorkspaceView, ZoomIn, ZoomOut, allows_quit, bind_quit,
+    SplitRight, ToggleAgenda, ToggleBacklinks, ToggleFullScreen, ToggleOutline, ToggleSidebar,
+    ToggleTheme, ToggleVersionsPanel, WorkspaceView, ZoomIn, ZoomOut, allows_quit, bind_quit,
     bind_workspace_keys, prepare_app_quit, register_app_menus,
 };

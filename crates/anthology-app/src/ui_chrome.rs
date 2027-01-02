@@ -101,3 +101,18 @@ pub fn render_keybind_footer_compact(
 ) -> Div {
     render_keybind_footer_with_spacing(hints, right_text, theme, 8.0, 8.0, 3.5, 10.5)
 }
+
+pub fn render_settings_row(label: &str, control: impl IntoElement, theme: &EditorTheme) -> Div {
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(theme.text)
+                .child(SharedString::from(label.to_owned())),
+        )
+        .child(control)
+}

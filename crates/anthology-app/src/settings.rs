@@ -38,6 +38,10 @@ fn default_body_font_size() -> f32 {
     DEFAULT_BODY_FONT_SIZE
 }
 
+fn default_show_outline() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default = "default_settings_version")]
@@ -50,6 +54,8 @@ pub struct AppSettings {
     pub vim_enabled: bool,
     #[serde(default)]
     pub line_numbers: LineNumbersMode,
+    #[serde(default = "default_show_outline")]
+    pub show_outline: bool,
 }
 
 impl Default for AppSettings {
@@ -60,6 +66,7 @@ impl Default for AppSettings {
             body_font_size: DEFAULT_BODY_FONT_SIZE,
             vim_enabled: false,
             line_numbers: LineNumbersMode::Off,
+            show_outline: true,
         }
     }
 }

@@ -66,7 +66,7 @@ use crate::session::{
 use crate::settings::{AppSettings, LineNumbersMode, ThemePreference, default_settings_path};
 use crate::sidebar_panel::SidebarPanel;
 use crate::theme::EditorTheme;
-use crate::ui_chrome::{render_keybind_footer, render_keycap};
+use crate::ui_chrome::{render_keybind_footer, render_keycap, render_settings_row};
 use crate::vault::VaultSource;
 use crate::vault_picker::{VaultRegistryController, format_with_commas, shorten_home_path};
 use crate::vault_picker_window::{VaultPickerWindow, default_registry_controller};
@@ -121,6 +121,7 @@ actions!(
         ToggleVersionsPanel,
         ToggleAgenda,
         ToggleBacklinks,
+        ToggleOutline,
     ]
 );
 
@@ -211,6 +212,7 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("cmd-j", ToggleAgenda, None),
         KeyBinding::new("cmd-shift-a", ToggleAgenda, None),
         KeyBinding::new("cmd-alt-b", ToggleBacklinks, None),
+        KeyBinding::new("cmd-alt-o", ToggleOutline, None),
     ]);
 }
 
@@ -266,6 +268,7 @@ pub fn register_app_menus(cx: &mut App) {
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Toggle Agenda", ToggleAgenda),
                 MenuItem::action("Toggle Backlinks", ToggleBacklinks),
+                MenuItem::action("Toggle Document Outline", ToggleOutline),
                 MenuItem::action("Toggle Versions", ToggleVersionsPanel),
                 MenuItem::action("Toggle Source Mode", ToggleSourceMode),
                 MenuItem::separator(),
@@ -885,11 +888,13 @@ impl WorkspaceView {
         self.apply_theme(theme, cx);
         let vim_enabled = self.settings.vim_enabled;
         let line_numbers = self.settings.line_numbers;
+        let show_outline = self.settings.show_outline;
         for pane in self.workspace.panes() {
             for tab in pane.tabs() {
                 tab.editor.update(cx, |ed, cx| {
                     ed.set_vim_enabled(vim_enabled, cx);
                     ed.set_line_numbers(line_numbers, cx);
+                    ed.set_outline_enabled(show_outline, cx);
                 });
             }
         }
@@ -4396,6 +4401,7 @@ impl WorkspaceView {
                 .focused_editor()
                 .is_some_and(|ed| ed.read(cx).vim().is_enabled());
         let line_numbers = self.settings.line_numbers;
+        let show_outline = self.settings.show_outline;
         let assigned_id = note
             .text()
             .file_path()
@@ -4415,6 +4421,7 @@ impl WorkspaceView {
                 view.set_vim_enabled(true, cx);
             }
             view.set_line_numbers(line_numbers, cx);
+            view.set_outline_enabled(show_outline, cx);
             if let Some(root) = vault_root {
                 view.set_vault_root(root);
             }
@@ -4616,6 +4623,7 @@ impl WorkspaceView {
                 CommandAction::ToggleTheme => self.toggle_theme(window, cx),
                 CommandAction::ToggleAgenda => self.toggle_agenda(window, cx),
                 CommandAction::ToggleBacklinks => self.toggle_backlinks(window, cx),
+                CommandAction::ToggleOutline => self.toggle_outline(window, cx),
                 CommandAction::SplitRight => self.on_split_right(&SplitRight, window, cx),
                 CommandAction::ToggleVersions => self.toggle_versions_panel(window, cx),
                 CommandAction::ImportVimConfig => {
@@ -7810,6 +7818,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_toggle_versions_panel))
             .on_action(cx.listener(Self::on_toggle_agenda))
             .on_action(cx.listener(Self::on_toggle_backlinks))
+            .on_action(cx.listener(Self::on_toggle_outline))
             .child(titlebar)
             .children(self.render_evicted_banner(cx))
             .child(body)
@@ -8520,62 +8529,11 @@ impl WorkspaceView {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text)
-                            .child("Theme"),
-                    )
-                    .child(theme_group),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text)
-                            .child("Font Size"),
-                    )
-                    .child(font_controls),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text)
-                            .child("Vim Mode"),
-                    )
-                    .child(vim_toggle),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text)
-                            .child("Line Numbers"),
-                    )
-                    .child(lines_group),
-            );
+            .child(render_settings_row("Theme", theme_group, theme))
+            .child(render_settings_row("Font Size", font_controls, theme))
+            .child(render_settings_row("Vim Mode", vim_toggle, theme))
+            .child(render_settings_row("Line Numbers", lines_group, theme))
+            .child(self.render_outline_settings_row(cx));
 
         div()
             .id("settings-backdrop")

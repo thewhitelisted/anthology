@@ -381,13 +381,13 @@ pub struct EditorStatus {
 }
 
 pub struct EditorView {
-    note: NoteView,
+    pub(crate) note: NoteView,
     vim: VimHost,
-    focus_handle: FocusHandle,
-    theme: EditorTheme,
-    last_layout: Option<Layout>,
+    pub(crate) focus_handle: FocusHandle,
+    pub(crate) theme: EditorTheme,
+    pub(crate) last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
-    last_root_bounds: Option<Bounds<Pixels>>,
+    pub(crate) last_root_bounds: Option<Bounds<Pixels>>,
     hovered_cursor: CursorStyle,
     hovered_link: Option<ResolvedLinkAt>,
     last_mouse_position: Option<Point<Pixels>>,
@@ -400,7 +400,7 @@ pub struct EditorView {
     mouse: MouseSelection,
     marked_range: Option<Range<usize>>,
     layout_key: Option<LayoutKey>,
-    blink: CaretBlink,
+    pub(crate) blink: CaretBlink,
     last_input_key: Option<InputKey>,
     feedback: Option<CompletionFeedback>,
     toast: Option<Toast>,
@@ -424,6 +424,9 @@ pub struct EditorView {
     last_autosave_stamp: Option<EditStamp>,
     conflict_diff_expanded: bool,
     line_numbers: LineNumbersMode,
+    pub(crate) outline_enabled: bool,
+    pub(crate) outline_jump_pending: bool,
+    pub(crate) outline_rail: crate::outline::OutlineRailState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -500,6 +503,9 @@ impl EditorView {
             last_autosave_stamp: initial_stamp,
             conflict_diff_expanded: true,
             line_numbers: LineNumbersMode::Off,
+            outline_enabled: true,
+            outline_jump_pending: false,
+            outline_rail: Default::default(),
         }
     }
 
@@ -2765,6 +2771,20 @@ impl EditorView {
         cx.notify();
     }
 
+    pub(crate) fn dismiss_overlays_and_jump_to_offset(
+        &mut self,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.catch_up_with_other_views();
+        self.inline_popover = None;
+        self.context_menu = None;
+        self.vim.leave_visual(offset, &mut self.note.state());
+        self.jump_to_offset(offset, cx);
+        self.snippets
+            .on_cursor_moved(self.note.state().selection().head);
+    }
+
     pub fn apply_restored_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         self.catch_up_with_other_views();
         self.marked_range = None;
@@ -3824,7 +3844,7 @@ pub fn heading_hang_offset(line: &VisualLineLayout) -> f32 {
     0.0
 }
 
-fn run_baseline_offset(shaped: &ShapedLine, line_height: f32) -> f32 {
+pub(crate) fn run_baseline_offset(shaped: &ShapedLine, line_height: f32) -> f32 {
     (line_height + pixels_to_f32(shaped.ascent) - pixels_to_f32(shaped.descent)) * 0.5
 }
 
@@ -4022,6 +4042,7 @@ impl Element for EditorCanvasElement {
                 })
                 .map(|mut layout| {
                     view.note.state().follow_caret(&mut layout);
+                    view.finish_outline_jump(&mut layout);
                     layout
                 });
             (key, layout)
@@ -6913,19 +6934,7 @@ impl Render for EditorView {
                     }
                 }),
             )
-            .child({
-                let editor = cx.entity();
-                canvas(
-                    move |bounds, _, cx| {
-                        editor.update(cx, |view, _| {
-                            view.last_root_bounds = Some(bounds);
-                        });
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0()
-            });
+            .child(self.render_root_bounds_tracker(cx));
 
         if has_conflict {
             root = root.child(self.render_conflict_banner_and_diff(cx));
@@ -6957,39 +6966,47 @@ impl Render for EditorView {
         } else if let Some(view) = non_utf8_view.as_ref() {
             root = root.child(self.render_non_utf8_viewer(view));
         } else {
-            let mut canvas_area = div().relative().flex().flex_1().min_h_0().w_full().child(
-                div()
-                    .id("editor-canvas-viewport")
-                    .flex_1()
-                    .w_full()
-                    .h_full()
-                    .overflow_hidden()
-                    .flex()
-                    .justify_center()
-                    .px(px(EDITOR_PADDING_X - CODE_BLOCK_PAD_X))
-                    .py(px(28.0))
-                    .cursor(self.hovered_cursor)
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if !*hovered {
-                            this.clear_hover_state(false, cx);
-                        }
-                    }))
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
-                    .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                    .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(self.theme.max_measure + CODE_BLOCK_PAD_X * 2.0))
-                            .h_full()
-                            .child(EditorCanvasElement {
-                                editor: cx.entity(),
-                            }),
-                    ),
-            );
+            let mut canvas_area = div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    div()
+                        .id("editor-canvas-viewport")
+                        .flex_1()
+                        .w_full()
+                        .h_full()
+                        .overflow_hidden()
+                        .flex()
+                        .justify_center()
+                        .px(px(EDITOR_PADDING_X - CODE_BLOCK_PAD_X))
+                        .py(px(28.0))
+                        .cursor(self.hovered_cursor)
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if !*hovered {
+                                this.clear_hover_state(false, cx);
+                            }
+                        }))
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                        .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
+                        .on_mouse_move(cx.listener(Self::on_mouse_move))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                        .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(self.theme.max_measure + CODE_BLOCK_PAD_X * 2.0))
+                                .h_full()
+                                .child(EditorCanvasElement {
+                                    editor: cx.entity(),
+                                }),
+                        ),
+                )
+                .child(self.render_outline_area_tracker(cx))
+                .children(self.render_contents_outline(window, cx));
             if let Some((geom, _)) = self.current_scrollbar_geometry() {
                 let active = self.scrollbar_dragging || self.scrollbar_hovered;
                 let thumb_w = if active { 8.0 } else { 6.0 };
