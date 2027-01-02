@@ -251,7 +251,8 @@ impl LineInput {
         clipboard_read: impl FnOnce() -> Option<String>,
         clipboard_write: impl FnOnce(String),
     ) -> LineEditOutcome {
-        if platform && !control && !alt {
+        let paste = key.eq_ignore_ascii_case("v") && (!alt || shift);
+        if platform && !control && (!alt || paste) {
             if key.eq_ignore_ascii_case("a") {
                 self.select_all();
                 return LineEditOutcome::Changed;
@@ -269,7 +270,7 @@ impl LineInput {
                 }
                 return LineEditOutcome::Copied;
             }
-            if key.eq_ignore_ascii_case("v") {
+            if paste {
                 if let Some(text) = clipboard_read() {
                     let _ = self.insert_str(&text);
                 }

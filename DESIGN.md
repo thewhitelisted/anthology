@@ -272,6 +272,7 @@ Avoid every standard macOS text-editing shortcut.
 | ⌥⌘↩ | Cancel task (editor) |
 | ⌘L | Line ↔ task (editor) |
 | ⇧⌘L | Line ↔ bullet (editor) |
+| ⇧⌥⌘V | Paste without formatting |
 | ⌘N | New note (current note's folder; in the tree, the selected folder) |
 | ⇧⌘O | Open vault |
 | ⌃⌘M | Insert display math |
