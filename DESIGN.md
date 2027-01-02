@@ -71,7 +71,7 @@ Typing `@` on a task line opens it, anchored at the token. Placement follows the
 - Kind toggle **Scheduled / Due / Repeat** (⇥ cycles). Kind is auto-detected from input ("due fri", "every mon").
 - Parsed header: date (16/600), relative hint ("in 7 days"), and the **exact canonical token that will be written** (`writes @sched(2026-12-08)`).
 - Month calendar: today has an `accent-line` ring; chosen day is filled `accent`. ↑↓ ±1 day, ⌥←/→ month.
-- Inputs: "next tue", "+3d", "every mon", "dec 5".
+- Inputs: "next tue", "+3d", "every mon", "dec 5". Until something is typed, "tomorrow, +3d, every 2w…" shows as the field's placeholder or, where `@` was typed in the note and there is no field, in place of the parsed header.
 - ↩ writes the canonical token. **Esc keeps the typed text as plain text.**
 - **Unparseable input** ("dec 32"): no red. Header "Not a date yet" + the input; ↩ hint greyed; "Did you mean" suggestion pills (↑↓ moves through them); calendar shows no selection.
 - `@` followed by words that never became a token is prose. No flag, ever.

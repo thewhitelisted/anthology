@@ -3177,9 +3177,7 @@ impl WorkspaceView {
             for tab in pane.tabs() {
                 let close_state = tab.editor.read(cx).note().text().close_state();
                 if close_state == TabState::Conflicted {
-                    return Err(RenameError::SaveFailed(
-                        "unresolved conflict banner".to_owned(),
-                    ));
+                    return Err(RenameError::Conflicted);
                 }
                 let needs_save = {
                     let text = tab.editor.read(cx).note().text();

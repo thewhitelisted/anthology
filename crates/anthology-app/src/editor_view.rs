@@ -182,6 +182,7 @@ const ENTER_KEY: &str = "enter";
 const TAB_KEY: &str = "tab";
 const BACKSPACE_KEY: &str = "backspace";
 const ESCAPE_KEY: &str = "escape";
+const DATE_EXAMPLES: &str = "tomorrow, +3d, every 2w\u{2026}";
 
 pub fn bind_editor_keys(cx: &mut App) {
     cx.bind_keys(editor_key_bindings());
@@ -5088,6 +5089,13 @@ impl EditorView {
 
                 let preview = date_pop.preview();
                 let preview_block = match preview {
+                    DatePopoverPreview::Empty if date_pop.is_inline() => div()
+                        .debug_selector(|| "date-popover-examples".to_owned())
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .text_size(px(13.5))
+                        .text_color(theme.text_muted)
+                        .child(DATE_EXAMPLES),
                     DatePopoverPreview::Empty => div(),
                     DatePopoverPreview::Valid {
                         header,
@@ -5191,6 +5199,7 @@ impl EditorView {
                 let cells = date_pop.calendar_cells();
 
                 let cal_header = div()
+                    .debug_selector(|| "date-popover-calendar".to_owned())
                     .flex()
                     .flex_row()
                     .items_center()
@@ -5395,7 +5404,7 @@ impl EditorView {
                                         div()
                                             .pl(px(2.0))
                                             .text_color(theme.text_muted)
-                                            .child("tomorrow, +3d, every 2w\u{2026}"),
+                                            .child(DATE_EXAMPLES),
                                     )
                             } else if input.has_selection() {
                                 let sel = input.selection();

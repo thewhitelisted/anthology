@@ -753,6 +753,7 @@ pub enum RenameError {
     InvalidPath(String),
     Unchanged,
     SaveFailed(String),
+    Conflicted,
     Move(MoveError),
     Io(io::Error),
 }
@@ -766,6 +767,7 @@ impl fmt::Display for RenameError {
             Self::SaveFailed(reason) => {
                 write!(f, "cannot rename before saving open notes: {reason}")
             }
+            Self::Conflicted => write!(f, "Choose a version before renaming"),
             Self::Move(err) => write!(f, "{err}"),
             Self::Io(err) => write!(f, "{err}"),
         }
