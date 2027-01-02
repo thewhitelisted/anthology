@@ -94,8 +94,11 @@ fn leaving_the_window_waits_for_the_five_minutes(cx: &mut TestAppContext) {
     open.save_version(cx);
     open.type_text("two", cx);
     open.pass(Duration::from_secs(10), cx);
-    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
+    assert!(cx.update(|window, _| window.is_window_active()));
+    cx.deactivate_window();
+    assert!(!cx.update(|window, _| window.is_window_active()));
     assert_eq!(open.history(cx).len(), 1);
     open.pass(Duration::from_secs(300), cx);
     assert_eq!(open.history(cx).len(), 2);

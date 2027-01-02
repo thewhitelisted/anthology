@@ -620,7 +620,7 @@ fn preview_clears_on_split_right_pane_focus_switch_and_refused_window_close(
         assert_eq!(ws.versions_panel().rel_path(), Some("note.md"));
     });
 
-    workspace.update_in(cx, |ws, window, cx| {
+    workspace.update_in(cx, |ws, _, cx| {
         let editor = ws.focused_editor().expect("editor").clone();
         editor.update(cx, |ed, _| {
             ed.state().insert_text("dirty ");
