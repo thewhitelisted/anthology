@@ -37,10 +37,10 @@ Never show a half-built list that looks complete.
 - **One line under the title while editing** (a small popover, `e2`, placed by the global rule in §1), only when there is something to say:
   - the name will change: `↩ rename and update 14 links · esc cancel`; without links, `↩ rename · esc cancel`;
   - a character cannot be in a filename: `Will be named "AB"`;
-  - the name cannot be used, in `danger`, as soon as that is known: `A note called "Shrinkage" is already in this folder` · `Enter a name` · `This note is read-only` · `Still indexing. Try again in a moment` · `This disk can't rename notes safely` · `The heading can't hold this name` · `Only the accent encoding differs`.
-- **Leaving with a name that cannot be used:** the old name returns and the same message shows as a toast.
+  - the name cannot be used, in `danger`, as soon as that is known: `A note called "Shrinkage" is already in this folder` · `Enter a name` · `This note is read-only` · `Still indexing. Try again in a moment` · `This disk can't rename notes safely` · `The heading can't hold this name` · `This disk treats that as the same name` · `Couldn't rename this note`.
+- **Leaving with a name that cannot be used:** the old name returns and the same message shows as a toast. While indexing, the typed name and the message stay instead.
 - **New note:** the caret is in the empty title, with the placeholder "Untitled" in `text-3`.
-- **First heading equal to the filename:** only the title shows; the heading's line appears, in its usual caret-inside form, while the caret or a selection is on it, and always in Source mode (SPEC "Title").
+- **First heading equal to the filename:** only the title shows; the heading's line appears, in its usual caret-inside form, while the text has the focus and the caret or a selection is on it, and always in Source mode (SPEC "Title").
 
 ### Elements
 | Element | Caret elsewhere | Caret inside |
@@ -240,7 +240,7 @@ The file tree is the exception: it reads the filesystem, not the index, so it wo
     - When the main working tree can't be found from the repository (e.g. `--separate-git-dir` without `core.worktree`), the body is "Open the main working tree instead." It never names the git directory.
     - When the main repository is bare (`core.bare = true`), the body is "Its main repository is bare, so there is no main working tree to open."
 - **Empty vault**: centred "<Vault> is empty", path, key-capped actions (New note ⌘N, Find or create ⌘P, Command palette ⇧⌘P, Open another vault ⇧⌘O), one helper line.
-- **Rename toast**: "Renamed to 'Itô calculus' · Updated 14 links in 9 files" + **Undo button** (moves the files back and inverts only the edits Anthology made, see SPEC "Rename rewrite"; not ⌘Z).
+- **Rename toast**: "Renamed to 'Itô calculus' · Updated 14 links in 9 files" + **Undo button** (moves the files back and inverts only the edits Anthology made, see SPEC "Rename rewrite"; not ⌘Z). A changed heading is not counted; if no link changed, the toast says only "Renamed to 'Itô calculus'".
   - Undo that leaves broken or redirected links: the toast says how many notes have links to check, and lists them.
   - Undo refused because another file is in the way: error toast "Can't undo: another file is now at '{path}'". Nothing changes.
 
